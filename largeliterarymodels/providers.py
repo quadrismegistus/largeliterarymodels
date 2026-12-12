@@ -2288,7 +2288,7 @@ def call_deepseek(prompt, model="deepseek/deepseek-v4-pro", system_prompt=None,
     return response.choices[0].message.content
 
 
-def google_request(prompt, model="gemini-3.1-pro-preview", system_prompt=None,
+def google_request(prompt, model="gemini-3.8-flash", system_prompt=None,
                    temperature=0.7, max_tokens=4096, thinking="auto",
                    images=None, sampling=None, allow_unmeasured=False):
     """(model, contents, GenerateContentConfig, thinking_setting, dropped) —
@@ -2327,7 +2327,7 @@ def google_request(prompt, model="gemini-3.1-pro-preview", system_prompt=None,
     return model, contents, config, setting, dropped
 
 
-def call_google(prompt, model="gemini-3.1-pro-preview", system_prompt=None,
+def call_google(prompt, model="gemini-3.8-flash", system_prompt=None,
                 temperature=0.7, max_tokens=4096, images=None,
                 timeout=None, usage_sink=None, thinking="auto",
                 raw_sink=None, sampling=None, allow_unmeasured=False,

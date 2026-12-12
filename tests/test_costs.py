@@ -22,8 +22,10 @@ class TestKnownAnswer:
     def test_the_147_pound_run(self):
         """74M in + 14M out on gemini-3.6-flash: $216 list — the number
         malign-logits computed by hand from the vendor page."""
+        # Pinned to the run's era: from 2026-12-12 the table carries a
+        # promotional rate, and an unpinned test would have a clock in it.
         est = costs.price("gemini-3.6-flash", fresh=74_000_000,
-                          output=14_000_000)
+                          output=14_000_000, on="2026-08-15")
         assert est["usd"] == pytest.approx(216.0)
 
 
@@ -65,25 +67,82 @@ class TestBatchDiscounts:
 
 
 class TestDatedPricing:
-    """Sonnet 5's introductory rate ends 2026-08-31; pricing an August
-    run at September rates (or vice versa) is a silent 44% error."""
+    """The dated-row mechanism: '<model>-post-YYYY-MM-DD' supersedes its base
+    row from that date. Pricing a run before a boundary at the later rate (or
+    vice versa) is a silent error. The table's only real dated row, Sonnet 5's
+    scheduled 2026-09-01 rise, was cancelled by Anthropic and removed, so
+    these tests run on a synthetic row rather than the live table."""
 
-    def test_intro_rate_before_the_boundary(self):
-        est = costs.price("claude-sonnet-5", fresh=1_000_000, on="2026-08-15")
+    @pytest.fixture(autouse=True)
+    def _dated_table(self, monkeypatch):
+        import copy
+        table = copy.deepcopy(costs._load())
+        base = {"input": 2.0, "cached": 0.2, "output": 10.0,
+                "reasoning": False}
+        table["anthropic"]["claude-test-dated"] = dict(base)
+        table["anthropic"]["claude-test-dated-post-2026-09-01"] = dict(
+            base, input=3.0, cached=0.3, output=15.0)
+        monkeypatch.setattr(costs, "_pricing", table)
+
+    def test_base_rate_before_the_boundary(self):
+        est = costs.price("claude-test-dated", fresh=1_000_000, on="2026-08-15")
         assert est["usd"] == pytest.approx(2.0)
 
     def test_post_rate_after_the_boundary(self):
-        est = costs.price("claude-sonnet-5", fresh=1_000_000, on="2026-09-15")
+        est = costs.price("claude-test-dated", fresh=1_000_000, on="2026-09-15")
         assert est["usd"] == pytest.approx(3.0)
         assert est["model"].endswith("post-2026-09-01")
 
     def test_expiry_warned_inside_thirty_days(self):
-        est = costs.price("claude-sonnet-5", fresh=1_000_000, on="2026-08-15")
+        est = costs.price("claude-test-dated", fresh=1_000_000, on="2026-08-15")
         assert any("2026-09-01" in w for w in est["warnings"])
 
     def test_no_expiry_noise_after_the_boundary(self):
-        est = costs.price("claude-sonnet-5", fresh=1_000_000, on="2026-10-15")
+        est = costs.price("claude-test-dated", fresh=1_000_000, on="2026-10-15")
         assert not any("changes on" in w for w in est["warnings"])
+
+    def test_a_dated_variant_supersedes_rather_than_duplicates(self):
+        after = costs.compare(fresh=1_000_000, output=100_000, on="2026-09-15")
+        names = [r["model"] for r in after
+                 if r["model"].startswith("claude-test-dated")]
+        assert names == ["claude-test-dated-post-2026-09-01"]
+
+
+class TestSonnet5RiseCancelled:
+    """Anthropic cancelled Sonnet 5's scheduled 2026-09-01 rise to $3/$15
+    (pricing page read 2026-12-12). The table applied it anyway, overstating
+    every Sonnet 5 run from September by 50%."""
+
+    def test_two_dollars_on_both_sides_of_the_old_boundary(self):
+        for on in ("2026-08-15", "2026-09-15", "2026-12-12"):
+            est = costs.price("claude-sonnet-5", fresh=1_000_000,
+                              output=1_000_000, on=on)
+            assert est["usd"] == pytest.approx(12.0), on
+            assert est["model"] == "claude-sonnet-5"
+
+
+class TestCurrentAnthropicRows:
+    """Rows added 2026-12-12 from the pricing page. Cache hits are not 0.1x
+    on the 5.1+/5.5 families, which is the easy thing to get wrong."""
+
+    @pytest.mark.parametrize("model,fresh,cached,out", [
+        ("claude-opus-5-5", 4.0, 0.2, 20.0),
+        ("claude-sonnet-5-5", 2.0, 0.1, 10.0),
+        ("claude-haiku-5-5", 0.1, 0.01, 0.5),
+        ("claude-fable-5-2", 8.0, 0.2, 40.0),
+        ("claude-mythos-5-2", 8.0, 0.2, 40.0),
+        ("claude-fable-5-1", 10.0, 0.25, 50.0),
+        ("claude-mythos-5-1", 10.0, 0.25, 50.0),
+    ])
+    def test_rates(self, model, fresh, cached, out):
+        est = costs.price(model, fresh=1_000_000, cached=1_000_000,
+                          output=1_000_000)
+        assert est["lines"] == {"fresh_input": pytest.approx(fresh),
+                                "cached_reads": pytest.approx(cached),
+                                "output": pytest.approx(out)}
+
+    def test_opus_5_5_is_not_priced_as_opus_5(self):
+        assert costs.resolve("claude-opus-5-5")[1] == "claude-opus-5-5"
 
 
 class TestReasoningFloor:
@@ -195,7 +254,10 @@ class TestBackCompat:
 
 class TestCompare:
     def test_sorted_and_no_dated_variants(self):
-        rows = costs.compare(fresh=1_000_000, output=100_000)
+        # Pinned to a date before every boundary in the table: unpinned, this
+        # failed on 2026-09-01, when sonnet-5's row was correctly superseded
+        # by its dated variant — the test, not the table, had a clock in it.
+        rows = costs.compare(fresh=1_000_000, output=100_000, on="2026-08-15")
         usds = [r["usd"] for r in rows]
         assert usds == sorted(usds)
         assert not any("-post-" in r["model"] for r in rows)
@@ -232,7 +294,7 @@ class TestCacheAwarePricing:
         on gemini-3.6-flash, ~130 tokens under the 4,096 floor. A
         cache-aware estimate refuses to promise the discount."""
         est = costs.price("gemini-3.6-flash", cached=57_000_000,
-                          prefix_tokens=3_906)
+                          prefix_tokens=3_906, on="2026-08-15")
         assert any("4,096" in w for w in est["warnings"])
         p = costs._load()
         assert est["usd"] == pytest.approx(
@@ -362,3 +424,45 @@ class TestProvidersCoupling:
         from largeliterarymodels.providers import (  # noqa: F401
             cache_minimum_tokens, _THINKING_CANNOT_DISABLE,
             _GOOGLE_THINKING_CANNOT_DISABLE, _family_match, _strip_prefix)
+
+
+class TestGeminiRows2026_12:
+    """Rows from the Gemini pricing page read 2026-12-12."""
+
+    @pytest.mark.parametrize("model,on,usd", [
+        # 1M in + 1M out. 3.6-flash: list rate before the promotion was
+        # observed (the £147 run's rate), half price from 2026-12-12, list
+        # again from 2027-01-01.
+        ("gemini-3.6-flash", "2026-09-15", 9.0),
+        ("gemini-3.6-flash", "2026-12-12", 4.5),
+        ("gemini-3.6-flash", "2027-01-05", 9.0),
+        ("gemini-3.8-flash", "2026-12-12", 4.5),
+        ("gemini-3.8-flash", "2027-01-05", 9.0),
+        ("gemini-4-carbon", "2026-12-12", 24.0),
+        ("gemini-4-neon", "2026-12-12", 18.0),
+        ("gemini-4-hydrogen", "2026-12-12", 9.0),
+    ])
+    def test_rates_by_date(self, model, on, usd):
+        est = costs.price(model, fresh=1_000_000, output=1_000_000, on=on)
+        assert est["usd"] == pytest.approx(usd)
+
+    def test_3_7_flash_prices_as_what_served_it(self):
+        assert costs.resolve("gemini-3.7-flash", on="2026-12-12")[1] == \
+            "gemini-3.8-flash"
+
+    def test_gemini_4_cache_writes_from_2027_01_12(self):
+        before = costs.resolve("gemini-4-carbon", on="2027-01-11")[2]
+        after = costs.resolve("gemini-4-carbon", on="2027-01-12")[2]
+        assert before["cache_write_5m"] is None
+        assert after["cache_write_5m"] == pytest.approx(1.25 * after["input"])
+
+    def test_cannot_disable_families_warn_the_floor(self):
+        for m in ("gemini-4-hydrogen", "gemini-4-neon"):
+            est = costs.price(m, output=1_000_000, on="2026-12-12")
+            assert any("FLOOR" in w for w in est["warnings"]), m
+
+    def test_expiry_warned_from_a_dated_row(self):
+        """On 2026-12-12 3.6-flash is already on a dated row; the 2027-01-01
+        rise must still be warned about."""
+        est = costs.price("gemini-3.6-flash", fresh=1, on="2026-12-12")
+        assert any("2027-01-01" in w for w in est["warnings"])

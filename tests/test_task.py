@@ -669,7 +669,7 @@ class TestParseAndValidate:
         assert self._task().parse_and_validate('{"sentiment": "positive"}') is None
 
     def test_strict_raises(self):
-        with pytest.raises(Exception):
+        with pytest.raises(ValueError):
             self._task().parse_and_validate("I couldn't decide.", strict=True)
 
     def test_list_schema(self):
@@ -1410,8 +1410,8 @@ class TestUsageLogSidecar:
     persists the receipts additively — no stash value or key changes."""
 
     def _task(self, tmp_path, monkeypatch, **kw):
-        import largeliterarymodels.task as task_mod
-        monkeypatch.setattr(task_mod, "STASH_PATH",
+        import largeliterarymodels.administered as adm_mod
+        monkeypatch.setattr(adm_mod, "STASH_PATH",
                             str(tmp_path / "stash"))
 
         class T(Task):
@@ -1438,7 +1438,7 @@ class TestUsageLogSidecar:
         task, path = self._task(tmp_path, monkeypatch)
         task.map(["a", "b"], num_workers=1,
                  metadata_list=[{"id": "m1"}, {"id": "m2"}])
-        records = [_json.loads(l) for l in open(path)]
+        records = [_json.loads(line) for line in open(path)]
         assert len(records) == 1
         rec = records[0]
         assert rec["batch"]["output_tokens"] == 14
@@ -1477,7 +1477,7 @@ class TestUsageLogSidecar:
         task, path = self._task(tmp_path, monkeypatch)
         task.map(["a"], num_workers=1)
         task.map(["b"], num_workers=1, force=True)
-        records = [_json.loads(l) for l in open(path)]
+        records = [_json.loads(line) for line in open(path)]
         assert len(records) == 2
         assert records[1]["batch"]["output_tokens"] == 5, \
             "second record must not carry the first batch's tokens"
@@ -1485,8 +1485,8 @@ class TestUsageLogSidecar:
     @patch("largeliterarymodels.llm._call_provider")
     def test_off_by_default_writes_nothing(self, mock_call, tmp_path,
                                            monkeypatch):
-        import largeliterarymodels.task as task_mod
-        monkeypatch.setattr(task_mod, "STASH_PATH", str(tmp_path / "stash"))
+        import largeliterarymodels.administered as adm_mod
+        monkeypatch.setattr(adm_mod, "STASH_PATH", str(tmp_path / "stash"))
         mock_call.return_value = '{"sentiment": "positive", "confidence": 0.9}'
 
         class T(Task):
@@ -1502,8 +1502,8 @@ class TestUsageLogSidecar:
 
 class TestUsageLogReviewFindings:
     def _task(self, tmp_path, monkeypatch):
-        import largeliterarymodels.task as task_mod
-        monkeypatch.setattr(task_mod, "STASH_PATH", str(tmp_path / "stash"))
+        import largeliterarymodels.administered as adm_mod
+        monkeypatch.setattr(adm_mod, "STASH_PATH", str(tmp_path / "stash"))
 
         class T(Task):
             schema = Sentiment
@@ -1531,7 +1531,7 @@ class TestUsageLogReviewFindings:
         shared = {}
         task.map(["a"], num_workers=1, per_item_usage=shared)
         task.map(["b"], num_workers=1, per_item_usage=shared, force=True)
-        records = [_json.loads(l) for l in open(path)]
+        records = [_json.loads(line) for line in open(path)]
         assert records[1]["batch"]["output_tokens"] == 5, \
             "batch 2's record must not carry batch 1's tokens"
         # And the caller's documented accumulation semantics survive.
@@ -1588,3 +1588,107 @@ class TestUsageLogReviewFindings:
         by_index = {r["index"]: r for r in rec["items"]}
         assert by_index[1].get("failed") is True
         assert "failed" not in by_index[0]
+
+
+class TestUsageLogOnRun:
+    """usage_log=True wrote nothing for Task.run — documented, but silent,
+    so a single smoke call left no record of the model the server served
+    while usage_log read as on (dialectics seat, 2026-12). Pinned at each
+    join run() touches: the receipt writer, the in-process tracker, the
+    cache, a failing call, and a caller's own usage_sink."""
+
+    def _task(self, tmp_path, monkeypatch, log=True):
+        import largeliterarymodels.administered as adm_mod
+        monkeypatch.setattr(adm_mod, "STASH_PATH", str(tmp_path / "stash"))
+
+        class T(Task):
+            schema = Sentiment
+            system_prompt = "Assess."
+            retries = 0
+            usage_log = log
+        T.name = "run_log_probe"
+        t = T()
+        t._stash = HashStash(engine="memory").clear()
+        return t, tmp_path / "usage_logs" / "run_log_probe.jsonl"
+
+    @staticmethod
+    def _provider(**kw):
+        kw["usage_sink"]({"input_tokens": 10, "output_tokens": 7,
+                          "reasoning_tokens": 0,
+                          "response_model": "served-x"})
+        return '{"sentiment": "positive", "confidence": 0.9}'
+
+    def _records(self, path):
+        import json as _json
+        return [_json.loads(line) for line in open(path)]
+
+    @patch("largeliterarymodels.llm._call_provider")
+    def test_run_writes_a_one_item_record(self, mock_call, tmp_path,
+                                          monkeypatch):
+        mock_call.side_effect = self._provider
+        task, path = self._task(tmp_path, monkeypatch)
+        task.run("a", metadata={"id": "m1"})
+        (rec,) = self._records(path)
+        assert rec["batch"]["calls"] == 1
+        assert rec["batch"]["output_tokens"] == 7
+        assert rec["items"][0]["response_model"] == "served-x"
+        assert rec["items"][0]["metadata"] == {"id": "m1"}
+        # The in-process tracker still sees the call.
+        assert task.usage.report()["calls"] == 1
+
+    @patch("largeliterarymodels.llm._call_provider")
+    def test_a_cache_hit_writes_a_zero_record(self, mock_call, tmp_path,
+                                              monkeypatch):
+        mock_call.side_effect = self._provider
+        task, path = self._task(tmp_path, monkeypatch)
+        task.run("a")
+        task.run("a")
+        assert mock_call.call_count == 1
+        first, second = self._records(path)
+        assert second["batch"]["calls"] == 0, \
+            "a receipt that nothing was billed is still a receipt"
+
+    @patch("largeliterarymodels.llm._call_provider")
+    def test_a_failure_is_recorded_and_still_raises(self, mock_call,
+                                                    tmp_path, monkeypatch):
+        mock_call.return_value = "not json at all"
+        task, path = self._task(tmp_path, monkeypatch)
+        with pytest.raises(ValueError, match="Could not parse JSON"):
+            task.run("a")
+        # No tokens were reported, so no item row — same as a map() batch,
+        # where `failed` marks rows that carry spend. The record still lands.
+        (rec,) = self._records(path)
+        assert rec["items"] == [] and rec["batch"]["calls"] == 0
+
+    @patch("largeliterarymodels.llm._call_provider")
+    def test_a_billed_failure_is_marked_failed(self, mock_call, tmp_path,
+                                               monkeypatch):
+        def provider(**kw):
+            kw["usage_sink"]({"input_tokens": 5, "output_tokens": 3})
+            return "not json at all"
+        mock_call.side_effect = provider
+        task, path = self._task(tmp_path, monkeypatch)
+        with pytest.raises(ValueError, match="Could not parse JSON"):
+            task.run("a")
+        (rec,) = self._records(path)
+        assert rec["items"][0]["failed"] is True
+        assert rec["batch"]["output_tokens"] == 3
+
+    @patch("largeliterarymodels.llm._call_provider")
+    def test_a_callers_sink_still_fires(self, mock_call, tmp_path,
+                                        monkeypatch):
+        mock_call.side_effect = self._provider
+        task, _ = self._task(tmp_path, monkeypatch)
+        seen = []
+        task.run("a", usage_sink=seen.append)
+        assert seen and seen[0]["output_tokens"] == 7
+
+    @patch("largeliterarymodels.llm._call_provider")
+    def test_off_writes_nothing_and_passes_no_sink(self, mock_call, tmp_path,
+                                                   monkeypatch):
+        mock_call.side_effect = self._provider
+        task, _ = self._task(tmp_path, monkeypatch, log=False)
+        task.run("a")
+        assert not (tmp_path / "usage_logs").exists()
+        # Unchanged path: the sink is the tracker's own, set by the LLM.
+        assert mock_call.call_args.kwargs["usage_sink"] == task.usage.record

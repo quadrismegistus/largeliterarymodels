@@ -53,7 +53,9 @@ PROVIDER_MATRIX = {
     "anthropic": {
         "env": "ANTHROPIC_API_KEY",
         "cheap": "claude-haiku-4-5",
-        "frontier": "claude-sonnet-5",
+        # sonnet-5-5 (2026-12): its thinking-off spelling is between_tools,
+        # not disabled — a family rule that only a live probe can confirm.
+        "frontier": "claude-sonnet-5-5",
         "call": "call_anthropic",
     },
     "openai": {
@@ -64,8 +66,12 @@ PROVIDER_MATRIX = {
     },
     "google": {
         "env": "GEMINI_API_KEY",
-        "cheap": "gemini-2.5-flash",
-        "frontier": "gemini-2.5-pro",
+        # 2026-12: 3.8-flash takes thinking_budget=0 where 3.6 took level
+        # "minimal" (now a 400); gemini-4-hydrogen accepts budget 0 and keeps
+        # thinking, so it should WARN (reasoning observed) — a PASS there
+        # would mean Google changed it, which is the point of probing it.
+        "cheap": "gemini-3.8-flash",
+        "frontier": "gemini-4-hydrogen",
         "call": "call_google",
     },
     "deepseek": {

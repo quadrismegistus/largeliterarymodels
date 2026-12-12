@@ -34,7 +34,7 @@ from pathlib import Path
 PRICING_FILE = Path(__file__).parent / "model_pricing.json"
 M = 1_000_000
 
-_PROVIDERS = ("anthropic", "openai", "deepseek", "google")
+_PROVIDERS = ("anthropic", "openai", "deepseek", "google", "typesafe")
 
 _pricing = None
 
@@ -90,7 +90,7 @@ def resolve(model, on=None):
 
     name = model
     for prefix in ("anthropic/", "openai/", "deepseek/", "google/",
-                   "claude-cli/"):
+                   "claude-cli/", "typesafe/"):
         # claude-cli/ included: MajorGenreTask's default model string is
         # claude-cli/sonnet, and pricing its runs must not raise.
         if name.lower().startswith(prefix):
@@ -143,20 +143,32 @@ def resolve(model, on=None):
 
 
 def _expiry_warning(provider, name, on):
-    """A warning when a dated sibling row takes effect within 30 days."""
+    """A warning when a dated sibling row takes effect within 30 days.
+
+    `name` may itself be a dated row (the one in force on `on`): siblings
+    are found from its base, or a model with two boundaries — a promotion
+    and its end — never warns about the second. The NEAREST upcoming
+    change is reported, not whichever the table lists first.
+    """
     p = _load()
+    m = _DATED_VARIANT_RE.match(name)
+    base = m.group("base") if m else name
+    upcoming = []
     for n in p.get(provider, {}):
         mrow = _DATED_VARIANT_RE.match(n)
-        if mrow and mrow.group("base") == name:
+        if mrow and mrow.group("base") == base:
             start = datetime.date.fromisoformat(mrow.group("date"))
             days = (start - on).days
             if 0 < days <= 30:
-                future = p[provider][n]
-                return (f"{name} pricing changes on {start.isoformat()} "
-                        f"({days} days away): input ${future['input']}/M, "
-                        f"output ${future['output']}/M. Re-price anything "
-                        f"scheduled past that date.")
-    return None
+                upcoming.append((days, start, n))
+    if not upcoming:
+        return None
+    days, start, n = min(upcoming)
+    future = p[provider][n]
+    return (f"{base} pricing changes on {start.isoformat()} "
+            f"({days} days away): input ${future['input']}/M, "
+            f"output ${future['output']}/M. Re-price anything "
+            f"scheduled past that date.")
 
 
 def thinking_unavoidable(model):

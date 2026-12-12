@@ -142,9 +142,9 @@ Task catalog:
 - **Base tasks**: GenreTask, GenreTaskLite, FryeTask, CharacterTask, CharacterIntroTask, TranslationTask, BibliographyTask, OCRCleanTask
 - **Sequential tasks**: PassageContentTask, PassageFormTask, SocialNetworkTask
 
-## Survey — typed questions, for System One models (branch `survey-jev`)
+## Survey — typed questions, for System One models (experimental)
 
-**Not merged yet.** A sibling of `Task`, not a mode of it. A Task sends a system prompt built from a Pydantic schema and parses text back; a `Survey` sends state plus a dict of typed questions and gets typed answers back, each carrying a probability.
+**On main since 2026-12-12 (PR #8), experimental — see "Not stable" below.** A sibling of `Task`, not a mode of it. A Task sends a system prompt built from a Pydantic schema and parses text back; a `Survey` sends state plus a dict of typed questions and gets typed answers back, each carrying a probability.
 
 ```python
 class Abstraction(Survey):

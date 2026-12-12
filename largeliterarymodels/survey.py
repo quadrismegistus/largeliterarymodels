@@ -289,10 +289,20 @@ class Survey(_Administered):
 
     def run(self, item, model=None, metadata=None, sample=None, force=False,
             **kwargs):
-        """Administer the question set to one item; return `Answers`."""
+        """Administer the question set to one item; return `Answers`.
+
+        Under usage_log=True writes a one-item receipt, as map() writes one
+        per batch.
+        """
+        model = model or self.model
+        with self._run_receipt(model, metadata) as sink:
+            return self._run_one(item, model, metadata, sample, force,
+                                 sink or self.usage.record, kwargs)
+
+    def _run_one(self, item, model, metadata, sample, force, usage_sink,
+                 kwargs):
         from . import providers
 
-        model = model or self.model
         state, wire, key = self._prepare(item, metadata, sample, model)
 
         if not force:
@@ -318,7 +328,7 @@ class Survey(_Administered):
             try:
                 body = providers.call_typesafe_survey(
                     state=state, questions=wire, model=model,
-                    usage_sink=self.usage.record, raw_sink=raw_sink, **kwargs)
+                    usage_sink=usage_sink, raw_sink=raw_sink, **kwargs)
                 answers = self._accept(
                     item, parse_answers(body, asked=wire), wire)
             except Exception as e:  # noqa: BLE001 — retried, then re-raised

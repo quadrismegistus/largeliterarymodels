@@ -143,17 +143,21 @@ class Task(_Administered):
         if self.schema is None:
             raise ValueError(f"Task '{self.name}' has no schema defined.")
         llm = self._get_llm(model)
-        return llm.extract(
-            prompt=prompt,
-            schema=self.schema,
-            system_prompt=system_prompt or self.system_prompt,
-            examples=examples if examples is not None else self.examples,
-            images=images,
-            metadata=metadata,
-            retries=self.retries,
-            force=force,
-            **kwargs,
-        )
+        with self._run_receipt(llm.model, metadata,
+                               kwargs.get("usage_sink")) as sink:
+            if sink is not None:
+                kwargs["usage_sink"] = sink
+            return llm.extract(
+                prompt=prompt,
+                schema=self.schema,
+                system_prompt=system_prompt or self.system_prompt,
+                examples=examples if examples is not None else self.examples,
+                images=images,
+                metadata=metadata,
+                retries=self.retries,
+                force=force,
+                **kwargs,
+            )
 
     def _imap_kwargs(self, system_prompt=None, examples=None,
                      images_list=None, metadata_list=None,

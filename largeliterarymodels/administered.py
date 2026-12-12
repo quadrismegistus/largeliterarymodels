@@ -27,12 +27,15 @@ What is NOT here, and why:
   how a key ends up asserting a pin that never applied.
 """
 
+import contextlib
 import logging
 import os
+import types
 
 from hashstash import HashStash
 
-from .llm import STASH_PATH, UsageTracker, append_usage_log
+from .llm import (STASH_PATH, UsageTracker, _record_item_usage,
+                  append_usage_log)
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +79,8 @@ class _Administered:
 
     # Opt-in durable usage receipts. The stash stores only the response body,
     # so token counts — and with them any post-hoc price estimate — die with
-    # the process. usage_log=True appends one JSONL record per map() batch to
+    # the process. usage_log=True appends one JSONL record per map() batch
+    # (and per run() call) to
     # data/usage_logs/<name>.jsonl. Additive: no stash value or key is
     # touched, and older entries simply have no log rows.
     usage_log = False
@@ -181,6 +185,45 @@ class _Administered:
         """
         append_usage_log(self.task_name, llm.model, per_item, metadata_list,
                          errors, stash_path=STASH_PATH)
+
+    @contextlib.contextmanager
+    def _run_receipt(self, model, metadata, caller_sink=None):
+        """The usage_log receipt for ONE run() call: yields a usage sink, or
+        None when usage_log is off (so run() behaves exactly as before).
+
+        run() used to write nothing under usage_log=True — documented, but
+        silent, so a single smoke call (the one moment a reader most wants
+        to know which model the server actually answered with) left no
+        record while usage_log read as on (dialectics seat, 2026-12). The
+        receipt is a one-item record in the same format map() writes, so a
+        pricing script reads both; a cache hit writes a zero record, as a
+        fully cached map() batch does; a failure is marked `failed` and
+        re-raised. Writing the receipt never fails the run it documents.
+        """
+        if not self.usage_log:
+            yield None
+            return
+        items, errors = {}, {}
+
+        def sink(usage):
+            self.usage.record(usage)
+            _record_item_usage(items, 0, usage)
+            if caller_sink is not None:
+                caller_sink(usage)
+
+        try:
+            yield sink
+        except Exception as e:
+            errors[0] = {"index": 0, "error": f"{type(e).__name__}: {e}"}
+            raise
+        finally:
+            try:
+                self._append_usage_log(types.SimpleNamespace(model=model),
+                                       items, [metadata] if metadata else None,
+                                       errors)
+            except Exception as e:  # noqa: BLE001 — a receipt must not fail
+                log.error("usage_log: failed to append receipt (%s: %s)",
+                          type(e).__name__, e)
 
     def _with_usage_log(self, llm, metadata_list, errors, per_item_usage,
                         run):

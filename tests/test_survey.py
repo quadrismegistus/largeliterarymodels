@@ -622,6 +622,16 @@ class TestUsageLogReceipt:
         S.name = "survey_usage_probe"
         return S(), tmp_path / "usage_logs" / "survey_usage_probe.jsonl"
 
+    def test_run_writes_a_one_item_record(self, tmp_path, monkeypatch):
+        """Survey.run had Task.run's gap: usage_log=True, nothing written."""
+        s, path = self._s(tmp_path, monkeypatch)
+        s.run({"p": 1}, metadata={"id": "m1"})
+        rec = json.loads(path.read_text())
+        assert rec["batch"]["calls"] == 1
+        assert rec["items"][0]["response_model"] == "jev-1.13.0"
+        assert rec["items"][0]["metadata"] == {"id": "m1"}
+        assert s.usage.report()["calls"] == 1
+
     def test_one_record_per_batch(self, tmp_path, monkeypatch):
         s, path = self._s(tmp_path, monkeypatch)
         s.map([{"p": 1}, {"p": 2}], num_workers=1)

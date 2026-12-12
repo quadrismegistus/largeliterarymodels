@@ -921,7 +921,8 @@ def _load_image_bytes(image):
 # the time of writing.
 _NO_TEMPERATURE_MODELS = ("opus-4-7", "opus-4-8", "opus-5", "sonnet-5",
                           "fable", "mythos",
-                          # Docs-sourced (2026-11-03), not probed: non-default
+                          # Docs-sourced (2026-11-03), NOT probed — the
+                          # 2026-12-12 probe dropped it client-side: non-default
                           # sampling values are a 400 on Haiku 5.5. The 5.5
                           # Opus/Sonnet ids already match "opus-5"/"sonnet-5".
                           "haiku-5-5")
@@ -984,8 +985,9 @@ def _supports_temperature(model):
 
 _THINKING_ON_BY_DEFAULT = ("sonnet-5", "opus-5", "fable", "mythos",
                            "haiku-5-5")
-# Checked BEFORE the off-spelling tables below. opus-5-5 is listed by
-# Anthropic's docs (skill cache 2026-11-03), NOT by our own probe: thinking
+# Checked BEFORE the off-spelling tables below. opus-5-5 is listed from
+# Anthropic's docs (skill cache 2026-11-03); the no-param default was probed
+# live 2026-12-12 (accepted, served claude-opus-5-5). Per the docs thinking
 # cannot be disabled there at any effort ({"type": "disabled"} is a 400), so
 # _family_match("claude-opus-5-5", "opus-5") inheriting opus-5's disable
 # would 400 every default call. Effort is the only depth control there.
@@ -993,7 +995,8 @@ _THINKING_CANNOT_DISABLE = ("fable", "mythos", "opus-5-5")
 # Families whose off spelling is not {"type": "disabled"}. Sonnet 5.5 rejects
 # "disabled" (400) and documents {"type": "between_tools"} as the off state:
 # no thinking blocks except between tool calls, which an extract call never
-# makes. Docs-sourced like opus-5-5 above; re-probe with `litmod doctor`.
+# makes. Docs-sourced; probed live 2026-12-12: between_tools accepted at
+# the default effort and at effort=low (haiku-5-5's disable likewise).
 _THINKING_OFF_SPELLING = {"sonnet-5-5": {"type": "between_tools"}}
 
 # output_config.effort vocabulary (GA, no beta header). Not every family

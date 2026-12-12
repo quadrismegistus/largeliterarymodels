@@ -3,12 +3,15 @@
  "unit": "USD per 1,000,000 tokens",
  "fetched": "2026-08-04",
  "sources": {
-  "anthropic": "https://platform.claude.com/docs/en/docs/about-claude/pricing",
+  "anthropic": {
+   "url": "https://platform.claude.com/docs/en/about-claude/pricing",
+   "fetched": "2026-12-12"
+  },
   "openai": "https://developers.openai.com/api/docs/pricing",
   "deepseek": "https://api-docs.deepseek.com/quick_start/pricing",
   "google": {
    "url": "https://ai.google.dev/gemini-api/docs/pricing#standard",
-   "fetched": "2026-08-04",
+   "fetched": "2026-12-12",
    "tier": "Paid Tier, Standard column (Flex/Priority tiers exist and are omitted)"
   },
   "typesafe": {
@@ -28,15 +31,18 @@
  },
  "caveats": {
   "anthropic_tokenizer": "Claude 4.7 and later (and Mythos Preview) use a newer tokenizer producing ~30% MORE tokens for the same text. Claude Sonnet 4.6 and earlier use the previous one. Token counts measured on one family do not transfer across that boundary without adjustment.",
-  "sonnet_5_introductory": "Claude Sonnet 5 is priced at $2/$10 through 2026-08-31, then $3/$15. Both rows are present; `claude-sonnet-5` aliases the introductory row while it is in force.",
+  "sonnet_5_introductory": "Claude Sonnet 5's launch price of $2/$10 was announced as introductory through 2026-08-31, with a rise to $3/$15 scheduled for 2026-09-01. Anthropic cancelled the rise (pricing page read 2026-12-12); the dated row that applied it was removed, so runs from 2026-09-01 onward priced with an earlier copy of this table were overstated by 50%.",
   "openai_long_context": "gpt-5.5, gpt-5.4 and the -pro variants show <272K-context pricing here; longer contexts may be priced differently.",
   "counterfactual_use": "Pricing a workload measured on model A against model B is a COUNTERFACTUAL, not a quote: output volume and tokenization both differ. Price a swap from a small pilot on the target model.",
   "deepseek_peak_pricing": "DeepSeek has ANNOUNCED but not implemented peak/off-peak pricing: during peak hours (09:00-12:00 and 14:00-18:00 Beijing, UTC+8) prices will be 2x. No effective date. Registration P's deepseek arm ran 14:00-15:00 UTC = 22:00-23:00 Beijing, i.e. off-peak, so the $0.81 is a regular-rate figure and would be $1.63 under the announced peak policy.",
   "openai_other_tiers": "The OpenAI page also carries Flex and Fast-mode tables besides Standard and Batch. Only Standard rates are recorded here; a Flex run would price differently.",
   "google_long_context": "2.5-pro and 3.1-pro roughly double input and raise output ~50% on >200k-token prompts; the table carries the <=200k rates. Extraction workloads here never approach the boundary.",
-  "google_output_includes_thinking": "Every Gemini output price includes thought tokens. The framework sends the off-equivalent by default (budget 0 on 2.5, level minimal on 3.x), so flash-tier workloads bill near-zero thoughts; the pro tiers cannot disable thinking and their reasoning flag is true.",
+  "google_output_includes_thinking": "Every Gemini output price includes thought tokens. The framework sends the off-equivalent by default (budget 0 on 2.5, 3.7, 3.8 and 4.x; level minimal on 3.6 and earlier 3.x), so those workloads bill near-zero thoughts. 2.5-pro, 3.1-pro, gemini-4-neon and gemini-4-hydrogen cannot disable thinking (hydrogen measured ~300-550 thoughts on a short answer) and their reasoning flag is true.",
   "google_modality_rates": "Some Gemini rows price audio input higher than text/image/video; the table carries the text rate.",
-  "local_models": "lmstudio/ollama/vllm/local routes cost $0 API-side and are priced as zero with a note; electricity and hardware are not modeled."
+  "local_models": "lmstudio/ollama/vllm/local routes cost $0 API-side and are priced as zero with a note; electricity and hardware are not modeled.",
+  "anthropic_cache_hit_multipliers": "Cache hits are not 0.1x everywhere: 0.025x base input on Fable/Mythos 5.1 and 5.2, 0.05x on Opus 5.5 and Sonnet 5.5. The `cached` column carries each model's actual rate.",
+  "haiku_5_5_long_prompt": "Claude Haiku 5.5 bills a request whose prompt (all input incl. cache reads/writes) exceeds 100,000 tokens at $0.50/$2.50 (cached $0.05). The table carries the <=100k rates; a long-prompt workload is UNDERSTATED 5x.",
+  "gemini_promotional_window": "gemini-3.6-flash and gemini-3.8-flash are at half list price through 2026-12-31 and return to $1.50/$7.50 on 2027-01-01. 3.6-flash was $1.50/$7.50 when this table was first fetched (2026-08-04) and is recorded at the promotional rate only from the day it was observed."
  },
  "anthropic": {
   "claude-fable-5-2": {
@@ -48,6 +54,15 @@
    "reasoning": false,
    "note": "from https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-12; cache hits are 0.025x base input on Fable 5.1/5.2 (not the standard 0.1x)"
   },
+  "claude-mythos-5-2": {
+   "input": 8.0,
+   "cached": 0.2,
+   "cache_write_5m": 10.0,
+   "cache_write_1h": 16.0,
+   "output": 40.0,
+   "reasoning": false,
+   "note": "from https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-12; limited availability"
+  },
   "claude-fable-5-1": {
    "input": 10.0,
    "cached": 0.25,
@@ -56,6 +71,15 @@
    "output": 50.0,
    "reasoning": false,
    "note": "from https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-12; cache hits are 0.025x base input on Fable 5.1/5.2 (not the standard 0.1x)"
+  },
+  "claude-mythos-5-1": {
+   "input": 10.0,
+   "cached": 0.25,
+   "cache_write_5m": 12.5,
+   "cache_write_1h": 20.0,
+   "output": 50.0,
+   "reasoning": false,
+   "note": "from https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-12; limited availability"
   },
   "claude-fable-5": {
    "input": 10.0,
@@ -72,6 +96,15 @@
    "cache_write_1h": 20.0,
    "output": 50.0,
    "reasoning": false
+  },
+  "claude-opus-5-5": {
+   "input": 4.0,
+   "cached": 0.2,
+   "cache_write_5m": 5.0,
+   "cache_write_1h": 8.0,
+   "output": 20.0,
+   "reasoning": false,
+   "note": "from https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-12; cache hits 0.05x base input"
   },
   "claude-opus-5": {
    "input": 5.0,
@@ -131,6 +164,15 @@
    "reasoning": false,
    "status": "retired except Google Cloud"
   },
+  "claude-sonnet-5-5": {
+   "input": 2.0,
+   "cached": 0.1,
+   "cache_write_5m": 2.5,
+   "cache_write_1h": 4.0,
+   "output": 10.0,
+   "reasoning": false,
+   "note": "from https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-12; cache hits 0.05x base input"
+  },
   "claude-sonnet-5": {
    "input": 2.0,
    "cached": 0.2,
@@ -138,15 +180,7 @@
    "cache_write_1h": 4.0,
    "output": 10.0,
    "reasoning": false,
-   "note": "introductory, through 2026-08-31"
-  },
-  "claude-sonnet-5-post-2026-09-01": {
-   "input": 3.0,
-   "cached": 0.3,
-   "cache_write_5m": 3.75,
-   "cache_write_1h": 6.0,
-   "output": 15.0,
-   "reasoning": false
+   "note": "$2/$10 is now the standard price; the scheduled 2026-09-01 rise to $3/$15 was cancelled (from https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-12)"
   },
   "claude-sonnet-4-6": {
    "input": 3.0,
@@ -172,6 +206,15 @@
    "output": 15.0,
    "reasoning": false,
    "status": "retired except Bedrock/GCP"
+  },
+  "claude-haiku-5-5": {
+   "input": 0.1,
+   "cached": 0.01,
+   "cache_write_5m": 0.125,
+   "cache_write_1h": 0.2,
+   "output": 0.5,
+   "reasoning": false,
+   "note": "from https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-12; prompts up to 100,000 tokens; over that $0.50/$2.50 \u2014 see caveats.haiku_5_5_long_prompt"
   },
   "claude-haiku-4-5": {
    "input": 1.0,
@@ -476,7 +519,8 @@
   "gemini-pro": "gemini-2.5-pro",
   "gemini-flash": "gemini-2.5-flash",
   "google/gemini-3.1-pro-preview": "gemini-3.1-pro-preview",
-  "_note": "bare tags mirror cli/models.py MODEL_TAGS \u2014 the model `litmod run --model sonnet` actually bills. Pinned by a test against MODEL_TAGS."
+  "_note": "bare tags mirror cli/models.py MODEL_TAGS \u2014 the model `litmod run --model sonnet` actually bills. Pinned by a test against MODEL_TAGS. gemini-3.7-flash resolves SERVER-SIDE to gemini-3.8-flash (response model_version, 2026-12-10) and has no row on the pricing page, so it prices as what served it.",
+  "gemini-3.7-flash": "gemini-3.8-flash"
  },
  "batch_discount": {
   "anthropic": 0.5,
@@ -490,6 +534,87 @@
   "_google": "Uniform 50% on input AND output across every listed model. CAVEAT: cached-read prices are halved on the flash tiers but NOT on 2.5-pro/3.1-pro (Batch cached = Standard cached there), so a flat 0.5 slightly under-prices high-cache batch workloads on the pros."
  },
  "google": {
+  "gemini-4-carbon": {
+   "input": 4.0,
+   "cached": 0.2,
+   "cache_write_5m": null,
+   "cache_write_1h": null,
+   "output": 20.0,
+   "reasoning": false,
+   "note": "Gemini API pricing page (Paid Tier, Standard), read 2026-12-12; implicit caching only. Thinking measured OFF at thinking_budget=0 (2026-12-10), hence reasoning=false"
+  },
+  "gemini-4-carbon-post-2027-01-12": {
+   "input": 4.0,
+   "cached": 0.2,
+   "cache_write_5m": 5.0,
+   "cache_write_1h": null,
+   "output": 20.0,
+   "reasoning": false,
+   "note": "Gemini API pricing page (Paid Tier, Standard), read 2026-12-12; from 2027-01-12 Gemini 4 implicit-cache writes bill at 1.25x input in exchange for a guaranteed 5-minute read TTL"
+  },
+  "gemini-4-neon": {
+   "input": 3.0,
+   "cached": 0.15,
+   "cache_write_5m": null,
+   "cache_write_1h": null,
+   "output": 15.0,
+   "reasoning": true,
+   "note": "Gemini API pricing page (Paid Tier, Standard), read 2026-12-12; implicit caching only. Thinking cannot be disabled (budget 0 accepted and ignored, measured 2026-12-10)"
+  },
+  "gemini-4-neon-post-2027-01-12": {
+   "input": 3.0,
+   "cached": 0.15,
+   "cache_write_5m": 3.75,
+   "cache_write_1h": null,
+   "output": 15.0,
+   "reasoning": true,
+   "note": "Gemini API pricing page (Paid Tier, Standard), read 2026-12-12; from 2027-01-12 Gemini 4 implicit-cache writes bill at 1.25x input in exchange for a guaranteed 5-minute read TTL"
+  },
+  "gemini-4-hydrogen": {
+   "input": 1.5,
+   "cached": 0.075,
+   "cache_write_5m": null,
+   "cache_write_1h": null,
+   "output": 7.5,
+   "reasoning": true,
+   "note": "Gemini API pricing page (Paid Tier, Standard), read 2026-12-12; implicit caching only. Thinking cannot be disabled (budget 0 accepted and ignored, measured 2026-12-10)"
+  },
+  "gemini-4-hydrogen-post-2027-01-12": {
+   "input": 1.5,
+   "cached": 0.075,
+   "cache_write_5m": 1.875,
+   "cache_write_1h": null,
+   "output": 7.5,
+   "reasoning": true,
+   "note": "Gemini API pricing page (Paid Tier, Standard), read 2026-12-12; from 2027-01-12 Gemini 4 implicit-cache writes bill at 1.25x input in exchange for a guaranteed 5-minute read TTL"
+  },
+  "gemini-4-argon": {
+   "input": 4.0,
+   "cached": 0.2,
+   "cache_write_5m": null,
+   "cache_write_1h": null,
+   "output": 20.0,
+   "reasoning": false,
+   "note": "Gemini API pricing page (Paid Tier, Standard), read 2026-12-12; deprecated; from 2026-12-15 requests route to gemini-4-carbon at carbon rates (already 404s for new users)"
+  },
+  "gemini-3.8-flash": {
+   "input": 0.75,
+   "cached": 0.075,
+   "cache_write_5m": null,
+   "cache_write_1h": null,
+   "output": 3.75,
+   "reasoning": false,
+   "note": "Gemini API pricing page (Paid Tier, Standard), read 2026-12-12; rate through 2026-12-31. explicit context caching adds $0.50/1M tok/hr storage (not modeled)"
+  },
+  "gemini-3.8-flash-post-2027-01-01": {
+   "input": 1.5,
+   "cached": 0.15,
+   "cache_write_5m": null,
+   "cache_write_1h": null,
+   "output": 7.5,
+   "reasoning": false,
+   "note": "Gemini API pricing page (Paid Tier, Standard), read 2026-12-12; list rate from 2027-01-01. explicit context caching adds $1.00/1M tok/hr storage (not modeled)"
+  },
   "gemini-3.6-flash": {
    "input": 1.5,
    "cached": 0.15,
@@ -498,6 +623,24 @@
    "output": 7.5,
    "reasoning": false,
    "note": "explicit context caching adds $1.00/1M tok/hr storage (not modeled)"
+  },
+  "gemini-3.6-flash-post-2026-12-12": {
+   "input": 0.75,
+   "cached": 0.075,
+   "cache_write_5m": null,
+   "cache_write_1h": null,
+   "output": 3.75,
+   "reasoning": false,
+   "note": "Gemini API pricing page (Paid Tier, Standard), read 2026-12-12; promotional rate through 2026-12-31. FIRST OBSERVED 2026-12-12; the start date is unknown, so runs between the promotion's start and 2026-12-12 price at the $1.50/$7.50 list rate and are overstated"
+  },
+  "gemini-3.6-flash-post-2027-01-01": {
+   "input": 1.5,
+   "cached": 0.15,
+   "cache_write_5m": null,
+   "cache_write_1h": null,
+   "output": 7.5,
+   "reasoning": false,
+   "note": "Gemini API pricing page (Paid Tier, Standard), read 2026-12-12; list rate again from 2027-01-01"
   },
   "gemini-3.5-flash": {
    "input": 1.5,

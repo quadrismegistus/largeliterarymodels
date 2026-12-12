@@ -555,9 +555,19 @@ What the numbers know that a naive rate-card lookup does not:
 - **Reasoning floors follow measured behaviour**, not the vendor's product
   tier: fable is `reasoning: false` as a product and unavoidable-thinking
   as a fact; the FLOOR warning follows the fact.
-- **Dated rows**: sonnet-5's introductory pricing ends 2026-08-31 (a 44%
-  jump); `on=` selects the row and estimates within 30 days of a boundary
-  warn.
+- **Dated rows**: a `<model>-post-YYYY-MM-DD` row supersedes its base row
+  from that date; `on=` selects the row and estimates within 30 days of a
+  boundary warn, including from a row that is itself dated. A model can
+  have several: gemini-3.6-flash is list → promotional (from the day it
+  was observed, 2026-12-12; its true start is unknown) → list again
+  2027-01-01. A boundary that is cancelled is deleted, not left in place:
+  sonnet-5's scheduled 2026-09-01 rise to $3/$15 was cancelled, and the
+  row that applied it overstated every Sonnet 5 run from September by 50%
+  until 2026-12-12. Tests that price a past run pin `on=` to that run's
+  date, or they have a clock in them.
+- **Cache hits are not 0.1x everywhere**: 0.025x on Fable/Mythos 5.1–5.2,
+  0.05x on Opus 5.5 / Sonnet 5.5. Haiku 5.5 bills prompts over 100k tokens
+  at 5x the table's rates, which the table cannot represent.
 - **Batch discounts are per-provider facts**: anthropic/openai/google 0.5,
   deepseek has NO batch API — requesting batch there prices at list, loudly.
 

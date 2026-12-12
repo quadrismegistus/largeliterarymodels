@@ -920,7 +920,11 @@ def _load_image_bytes(image):
 # reject; haiku-4-5 does not reject, and whether it APPLIES was still open at
 # the time of writing.
 _NO_TEMPERATURE_MODELS = ("opus-4-7", "opus-4-8", "opus-5", "sonnet-5",
-                          "fable", "mythos")
+                          "fable", "mythos",
+                          # Docs-sourced (2026-11-03), not probed: non-default
+                          # sampling values are a 400 on Haiku 5.5. The 5.5
+                          # Opus/Sonnet ids already match "opus-5"/"sonnet-5".
+                          "haiku-5-5")
 
 # Same fact, OpenAI route. Static, because the dynamic _NO_TEMPERATURE memo
 # is per-process and deliberately cannot reach the cache key: without a
@@ -978,8 +982,56 @@ def _supports_temperature(model):
 # 400 there, so those pay for thinking unavoidably.
 # ---------------------------------------------------------------------------
 
-_THINKING_ON_BY_DEFAULT = ("sonnet-5", "opus-5", "fable", "mythos")
-_THINKING_CANNOT_DISABLE = ("fable", "mythos")
+_THINKING_ON_BY_DEFAULT = ("sonnet-5", "opus-5", "fable", "mythos",
+                           "haiku-5-5")
+# Checked BEFORE the off-spelling tables below. opus-5-5 is listed by
+# Anthropic's docs (skill cache 2026-11-03), NOT by our own probe: thinking
+# cannot be disabled there at any effort ({"type": "disabled"} is a 400), so
+# _family_match("claude-opus-5-5", "opus-5") inheriting opus-5's disable
+# would 400 every default call. Effort is the only depth control there.
+_THINKING_CANNOT_DISABLE = ("fable", "mythos", "opus-5-5")
+# Families whose off spelling is not {"type": "disabled"}. Sonnet 5.5 rejects
+# "disabled" (400) and documents {"type": "between_tools"} as the off state:
+# no thinking blocks except between tool calls, which an extract call never
+# makes. Docs-sourced like opus-5-5 above; re-probe with `litmod doctor`.
+_THINKING_OFF_SPELLING = {"sonnet-5-5": {"type": "between_tools"}}
+
+# output_config.effort vocabulary (GA, no beta header). Not every family
+# takes every level — xhigh arrived with Opus 4.7, Opus 4.5 stops at high —
+# and those combinations are left to the API's own 400, which is loud and
+# names the value. Only the families documented to reject the PARAMETER are
+# refused here, before money moves.
+_ANTHROPIC_EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+_ANTHROPIC_EFFORT_UNSUPPORTED = ("haiku-4-5", "sonnet-4-5", "claude-3")
+
+
+def anthropic_effort(model, effort):
+    """The validated `output_config.effort` value to send, or None.
+
+    Keyed exactly like thinking: present in the cache key iff sent, so every
+    existing key stays byte-stable and an effort-pinned call can never be
+    served an unpinned call's answer. Raises rather than forwarding on any
+    route but Anthropic's: a parameter that never reaches the model must not
+    enter a key that says it governed.
+    """
+    if effort is None:
+        return None
+    if not _routes_to_anthropic(model.lower()):
+        raise ValueError(
+            f"effort={effort!r} is the Anthropic output_config.effort "
+            f"parameter and {model!r} does not route to Anthropic. Gemini "
+            f"takes thinking='low'/'medium'/'high' (3.x/4.x levels); "
+            f"DeepSeek and OpenAI reasoning controls are not wired.")
+    if not isinstance(effort, str) or effort.lower() not in _ANTHROPIC_EFFORT_LEVELS:
+        raise ValueError(
+            f"effort={effort!r}: expected one of {_ANTHROPIC_EFFORT_LEVELS}.")
+    m = _strip_prefix(model).lower()
+    if any(_family_match(m, tag) for tag in _ANTHROPIC_EFFORT_UNSUPPORTED):
+        raise ValueError(
+            f"effort={effort!r}: {model!r} rejects output_config.effort "
+            f"(per Anthropic's docs it errors on Sonnet 4.5 / Haiku 4.5 and "
+            f"older).")
+    return effort.lower()
 
 _WARNED_THINKING = set()
 
@@ -1002,11 +1054,12 @@ def thinking_default(model, _warn=True):
                 "anthropic: %r has thinking permanently on (an explicit "
                 "disable is rejected), so extraction calls bill thinking as "
                 "output tokens. Measured ~3.3x the output of a "
-                "thinking-disabled call — use sonnet-5/opus-5 if that matters.",
+                "thinking-disabled call — lower it with effort='low', or "
+                "use sonnet-5/opus-5 if that matters.",
                 model,
             )
         return None
-    return {"type": "disabled"}
+    return _anthropic_off_spelling(model)
 
 
 # ---------------------------------------------------------------------------
@@ -1066,7 +1119,16 @@ def deepseek_thinking_default(model):
     return dict(_THINKING_DISABLED_OPENAI)
 
 
-def _normalize_thinking_anthropic(thinking):
+def _anthropic_off_spelling(model):
+    """The family's documented thinking-off request body."""
+    m = _strip_prefix(model or "").lower()
+    for tag, spelling in _THINKING_OFF_SPELLING.items():
+        if _family_match(m, tag):
+            return dict(spelling)
+    return {"type": "disabled"}
+
+
+def _normalize_thinking_anthropic(thinking, model=None):
     """Canonicalise a caller's thinking argument for the Anthropic API.
 
     The cross-provider "off" spellings must mean off here too — an earlier
@@ -1080,7 +1142,8 @@ def _normalize_thinking_anthropic(thinking):
         return None
     if thinking is False or (isinstance(thinking, str)
                              and thinking.lower() == "disabled"):
-        return {"type": "disabled"}
+        # The family's own off spelling: sonnet-5-5 400s on "disabled".
+        return _anthropic_off_spelling(model)
     if thinking is True or (isinstance(thinking, str)
                             and thinking.lower() == "enabled"):
         raise ValueError(
@@ -1193,7 +1256,26 @@ def _audit_thinking_disabled(provider, model, usage, response=None,
 # — the exact poisoning the fingerprint exists to prevent. A future model
 # joining this family fails LOUDLY with the API's own message plus a
 # pointer here; loud beats a silently wrong provenance record.
-_GOOGLE_THINKING_CANNOT_DISABLE = ("gemini-2.5-pro", "gemini-3.1-pro")
+_GOOGLE_THINKING_CANNOT_DISABLE = ("gemini-2.5-pro", "gemini-3.1-pro",
+                                   # Probed live 2026-12-10, 4 reps/setting:
+                                   # thinking_budget=0 is ACCEPTED AND IGNORED
+                                   # (303-398 thoughts vs 408-546 default on a
+                                   # ~74-token answer); "minimal" is a 400;
+                                   # "low" (308-381) is the floor. Nothing is
+                                   # sent, so the key claims no off state.
+                                   "gemini-4-hydrogen", "gemini-4-neon")
+
+# Families where thinking_level "minimal" is a 400 ("Thinking level MINIMAL
+# is not supported for this model") and thinking_budget=0 is the measured
+# off state (thoughts_token_count None) — probed live 2026-12-10 on
+# gemini-3.7-flash, gemini-3.8-flash and gemini-4-carbon. The 3.x rule below
+# ("budget is deprecated, 0 is a 400") was true of 3.6-flash in 2026-08 and
+# is false of these: provider drift within one generation. 3.6-flash now
+# accepts both; it stays on "minimal" so its keys stay byte-stable.
+# "gemini-4" is family-wide on purpose: an unlisted 4.x that ignores the
+# budget the way hydrogen/neon do is caught by call_google's budget-0 audit
+# (a WARNING naming the thought count), not served silently.
+_GOOGLE_OFF_BY_BUDGET = ("gemini-3.7", "gemini-3.8", "gemini-4")
 
 _WARNED_GOOGLE_THINKING = set()
 
@@ -1202,10 +1284,21 @@ _GOOGLE_THINKING_LEVELS = ("minimal", "low", "medium", "high")
 
 
 def _is_gemini_3x(model):
-    """Gemini 3.x uses thinking_level; thinking_budget is deprecated there
-    and a zero budget is a 400. Version-boundary matched: 'gemini-3' must
-    not claim a future 'gemini-30'."""
-    return _family_match(_strip_prefix(model).lower(), "gemini-3")
+    """Gemini 3.x and later take thinking_level; on 3.x before 3.7
+    thinking_budget is deprecated and a zero budget is a 400.
+    Version-boundary matched: 'gemini-3' must not claim a future
+    'gemini-30'. Named for the generation that introduced levels; 4.x
+    (measured to accept "low"/"high") is included."""
+    m = _strip_prefix(model).lower()
+    return _family_match(m, "gemini-3") or _family_match(m, "gemini-4")
+
+
+def _google_budget_accepted(model):
+    """True where thinking_budget is a live parameter: the 2.5 generation,
+    and the level-generation families measured to accept it."""
+    m = _strip_prefix(model).lower()
+    return (not _is_gemini_3x(model)
+            or any(_family_match(m, tag) for tag in _GOOGLE_OFF_BY_BUDGET))
 
 
 def google_thinking_setting(model, thinking="auto", _warn=True):
@@ -1233,9 +1326,14 @@ def google_thinking_setting(model, thinking="auto", _warn=True):
     (False/'disabled'/{"type": "disabled"}) map to the generation's
     off-equivalent; True/'enabled'/None take the API default.
     _warn=False suppresses the cost warning for key-fingerprinting calls.
+
+    Revised 2026-12-10: on 3.7, 3.8 and 4.x (_GOOGLE_OFF_BY_BUDGET)
+    "minimal" is a 400 and budget 0 is the measured off, so "auto" sends
+    budget 0 there and int budgets are accepted; levels stay valid too.
     """
     is_3x = _is_gemini_3x(model)
-    off = ("thinking_level", "minimal") if is_3x else ("thinking_budget", 0)
+    budget_ok = _google_budget_accepted(model)
+    off = ("thinking_budget", 0) if budget_ok else ("thinking_level", "minimal")
     if thinking == "auto":
         m = _strip_prefix(model).lower()
         if any(_family_match(m, tag)
@@ -1246,8 +1344,10 @@ def google_thinking_setting(model, thinking="auto", _warn=True):
                     "google: %r only works in thinking mode (its minimum "
                     "thinking level/budget cannot express 'off'), so "
                     "extraction calls bill thoughts as output — measured "
-                    "~400 thought tokens per two-field probe. Use "
-                    "gemini-2.5-flash or a 3.x flash tier if that matters.",
+                    "~300-550 thought tokens per short answer. Pass "
+                    "thinking='low' for the floor where levels exist, or "
+                    "use gemini-3.8-flash / gemini-4-carbon (measured off "
+                    "at thinking_budget=0) if that matters.",
                     model,
                 )
             return None
@@ -1257,7 +1357,7 @@ def google_thinking_setting(model, thinking="auto", _warn=True):
     if isinstance(thinking, bool):
         return None if thinking else off
     if isinstance(thinking, int):
-        if is_3x:
+        if not budget_ok:
             raise ValueError(
                 f"thinking={thinking!r}: Gemini 3.x takes thinking_level "
                 f"('minimal'/'low'/'medium'/'high'), not a token budget — "
@@ -1310,7 +1410,7 @@ def thinking_fingerprint(model, thinking="auto"):
     resolved = None
     if _routes_to_anthropic(m):
         resolved = (thinking_default(model, _warn=False) if thinking == "auto"
-                    else _normalize_thinking_anthropic(thinking))
+                    else _normalize_thinking_anthropic(thinking, model))
     elif _routes_to_deepseek(m):
         resolved = (deepseek_thinking_default(model) if thinking == "auto"
                     else _normalize_thinking(thinking))
@@ -1773,7 +1873,7 @@ def anthropic_request_params(prompt, model="claude-sonnet-4-6",
                              system_prompt=None, temperature=0.7,
                              max_tokens=4096, images=None, cache_ttl=None,
                              thinking="auto", sampling=None,
-                             allow_unmeasured=False):
+                             allow_unmeasured=False, effort=None):
     """(api_kwargs, dropped_params) — the EXACT request the sync path sends.
 
     One constructor for both transports: the sync path calls this and then
@@ -1844,17 +1944,44 @@ def anthropic_request_params(prompt, model="claude-sonnet-4-6",
         _warn_if_below_cache_floor(model, system_prompt)
 
     thinking_param = (thinking_default(model) if thinking == "auto"
-                      else _normalize_thinking_anthropic(thinking))
+                      else _normalize_thinking_anthropic(thinking, model))
     if thinking_param is not None:
         api_kwargs["thinking"] = thinking_param
+    effort_value = anthropic_effort(model, effort)
+    if effort_value is not None:
+        api_kwargs["output_config"] = {"effort": effort_value}
     return api_kwargs, tuple(dropped)
+
+
+def _anthropic_needs_stream(client, model, max_tokens):
+    """True if the SDK would refuse this request unstreamed.
+
+    The SDK raises ValueError("Streaming is required for operations that may
+    take longer than 10 minutes") client-side, before any request, when
+    3600 * max_tokens / 128000 > 600 — i.e. max_tokens above ~21,333 — and
+    the message names neither cause nor fix (dialectics seat, 2026-12,
+    max_tokens=32000 with thinking on). Asked of the SDK's own predicate
+    rather than a copy of its arithmetic, so an SDK change to the threshold
+    cannot drift from ours; the copy is the fallback if the private helper
+    moves. Decided on max_tokens alone, not on whether a timeout was passed:
+    a request long enough to trip it is one streaming suits regardless.
+    """
+    try:
+        from anthropic._constants import MODEL_NONSTREAMING_TOKENS
+        client._calculate_nonstreaming_timeout(
+            max_tokens, MODEL_NONSTREAMING_TOKENS.get(model))
+        return False
+    except ValueError:
+        return True
+    except (ImportError, AttributeError, TypeError):
+        return 3600 * max_tokens / 128_000 > 600
 
 
 def call_anthropic(prompt, model="claude-sonnet-4-6", system_prompt=None,
                    temperature=0.7, max_tokens=4096, images=None,
                    timeout=None, cache_ttl=None, usage_sink=None,
                    thinking="auto", raw_sink=None, sampling=None,
-                   allow_unmeasured=False, **kwargs):
+                   allow_unmeasured=False, effort=None, **kwargs):
     """Call Anthropic's Claude API directly.
 
     Args:
@@ -1862,6 +1989,10 @@ def call_anthropic(prompt, model="claude-sonnet-4-6", system_prompt=None,
             where it would otherwise run — see thinking_default. Pass None to
             send nothing and take the API default, or an explicit dict such as
             {"type": "adaptive"} to request it.
+        effort: output_config.effort — "low"/"medium"/"high"/"xhigh"/"max",
+            or None to send nothing and take the model's default (which is
+            NOT uniform: "medium" on opus-5-5 and haiku-5-5, "high"
+            elsewhere). Enters the cache key when sent.
         cache_ttl: Prompt-cache lifetime for the system block: None for the
             5-minute default, or "1h". Caveat measured in the field: when a
             5-minute entry for the same prefix is already warm, a "1h" request
@@ -1887,12 +2018,20 @@ def call_anthropic(prompt, model="claude-sonnet-4-6", system_prompt=None,
         prompt, model=model, system_prompt=system_prompt,
         temperature=temperature, max_tokens=max_tokens, images=images,
         cache_ttl=cache_ttl, thinking=thinking, sampling=sampling,
-        allow_unmeasured=allow_unmeasured,
+        allow_unmeasured=allow_unmeasured, effort=effort,
     )
     model = api_kwargs["model"]
     dropped = list(dropped) + list(swallowed)
 
-    response = client.messages.create(**api_kwargs)
+    if _anthropic_needs_stream(client, model, api_kwargs["max_tokens"]):
+        # Same request body, streamed; get_final_message() returns the same
+        # Message shape create() would have, so usage, the raw sidecar and
+        # text extraction below are unchanged. Transport, not identity: the
+        # cache key does not record it.
+        with client.messages.stream(**api_kwargs) as stream:
+            response = stream.get_final_message()
+    else:
+        response = client.messages.create(**api_kwargs)
     # Rolling aliases (claude-sonnet-4-6) resolve to dated snapshots; log which.
     _log_resolved_model("anthropic", model, getattr(response, "model", None))
     _sink_raw(raw_sink, response)

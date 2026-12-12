@@ -575,14 +575,19 @@ def reconcile(sub, ledger=None, adapter=None, timeout=None):
 
 
 def _build_request(model, prompt, full_system, temperature, max_tokens,
-                   thinking, cache_ttl, sampling=None):
+                   thinking, cache_ttl, sampling=None, effort=None):
     """(request, dropped) via the SAME builders the sync path calls."""
     m = model.lower()
     if P._routes_to_anthropic(m):
         return P.anthropic_request_params(
             prompt, model=model, system_prompt=full_system,
             temperature=temperature, max_tokens=max_tokens,
-            cache_ttl=cache_ttl, thinking=thinking, sampling=sampling)
+            cache_ttl=cache_ttl, thinking=thinking, sampling=sampling,
+            effort=effort)
+    # Unreachable with effort set: _sampling_fingerprint has already raised
+    # for any non-Anthropic route. Asserted so a future caller cannot build
+    # an effort-keyed request that silently omits the effort.
+    assert effort is None, "effort is Anthropic-only"
     if P._routes_to_google(m):
         gm, contents, config, _setting, dropped = P.google_request(
             prompt, model=model, system_prompt=full_system,
@@ -1046,7 +1051,8 @@ def extract_batch(llm, prompts, schema, system_prompt=None, examples=None,
             req, dropped = _build_request(model, prompt, full_system,
                                           temperature, max_tokens,
                                           kwargs.get("thinking", "auto"),
-                                          cache_ttl, sampling)
+                                          cache_ttl, sampling,
+                                          kwargs.get("effort"))
             dropped_all = dropped or dropped_all
             built.append((i, cid, prompt, key, req))
         # Chunk by count AND bytes.

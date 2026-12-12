@@ -12,7 +12,8 @@ from hashstash import HashStash
 from tqdm import tqdm
 from .providers import (route_provider, _load_image_bytes,
                         cache_minimum_tokens, effective_sampling,
-                        effective_temperature, thinking_fingerprint)
+                        effective_temperature, thinking_fingerprint,
+                        anthropic_effort)
 
 log = logging.getLogger(__name__)
 
@@ -862,6 +863,14 @@ def _sampling_fingerprint(model, temperature, kwargs, sampling=None):
     """
     thinking = kwargs.get("thinking", "auto")
     governing, _dropped = effective_sampling(model, sampling, thinking)
+    # Anthropic output_config.effort rides with the decoder parameters: flat
+    # in the key, omitted when unsent (every pre-existing key byte-stable),
+    # and its presence suppresses the legacy-key fallback exactly as a pinned
+    # top_p does — no pre-effort entry was produced under an effort pin.
+    # anthropic_effort raises off the Anthropic route, before any money.
+    effort = anthropic_effort(model, kwargs.get("effort"))
+    if effort is not None:
+        governing = {**governing, "effort": effort}
     return (effective_temperature(model, temperature, thinking),
             thinking_fingerprint(model, thinking),
             governing)

@@ -13,7 +13,7 @@ from tqdm import tqdm
 from .providers import (route_provider, _load_image_bytes,
                         cache_minimum_tokens, effective_sampling,
                         effective_temperature, thinking_fingerprint,
-                        anthropic_effort)
+                        anthropic_effort, check_cache_ttl)
 
 log = logging.getLogger(__name__)
 
@@ -105,7 +105,7 @@ def _record_item_usage(per_item_usage, i, usage):
         "index": i, "calls": 0, "input_tokens": 0,
         "output_tokens": 0, "cache_read_tokens": 0,
         "cache_write_tokens": 0, "reasoning_tokens": 0,
-        "response_model": None,
+        "response_model": None, "system_fingerprint": None,
     })
     entry["calls"] += 1
     for k in ("input_tokens", "output_tokens", "cache_read_tokens",
@@ -119,6 +119,8 @@ def _record_item_usage(per_item_usage, i, usage):
     # no usage object must not blank an id an earlier one saw.
     if usage.get("response_model"):
         entry["response_model"] = usage["response_model"]
+    if usage.get("system_fingerprint"):
+        entry["system_fingerprint"] = usage["system_fingerprint"]
 
 
 def append_usage_log(name, model, per_item, metadata_list=None,
@@ -174,6 +176,14 @@ def append_usage_log(name, model, per_item, metadata_list=None,
         if rm and e.get("calls", 0) > 0:
             served[rm] = served.get(rm, 0) + 1
     batch["response_models"] = served
+    # Same counting rule for the backend fingerprint: a batch whose
+    # items span two fingerprints did not have one coder.
+    fps = {}
+    for e in items:
+        fp = e.get("system_fingerprint")
+        if fp and e.get("calls", 0) > 0:
+            fps[fp] = fps.get(fp, 0) + 1
+    batch["system_fingerprints"] = fps
     record = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "task": name,
@@ -267,6 +277,8 @@ class UsageTracker:
         # mid-batch, a retry landing on a different snapshot), and a scalar
         # would report whichever came first and read as uniformity.
         self.response_models = {}
+        # Backend fingerprint -> calls (OpenAI-compatible providers only).
+        self.system_fingerprints = {}
         # transport -> token sums (see record); "sync" when untagged.
         self.by_transport = {}
         # param name -> number of calls it was dropped from. A parameter that
@@ -315,6 +327,10 @@ class UsageTracker:
             if served:
                 self.response_models[served] = \
                     self.response_models.get(served, 0) + 1
+            fp = usage.get("system_fingerprint")
+            if fp:
+                self.system_fingerprints[fp] = \
+                    self.system_fingerprints.get(fp, 0) + 1
             for param in usage.get("dropped_params", ()):
                 self.dropped_params[param] = self.dropped_params.get(param, 0) + 1
 
@@ -355,6 +371,7 @@ class UsageTracker:
                 "reasoning_reported_calls": self.reasoning_reported_calls,
                 "reasoning_observed_calls": self.reasoning_observed_calls,
                 "response_models": dict(self.response_models),
+                "system_fingerprints": dict(self.system_fingerprints),
                 "by_transport": {t: dict(v)
                                  for t, v in self.by_transport.items()},
                 "dropped_params": dict(self.dropped_params),
@@ -380,6 +397,13 @@ class UsageTracker:
             served = ", ".join(f"{k} x{v}" for k, v in
                                sorted(r["response_models"].items()))
             line += f"  SERVED BY {len(r['response_models'])} MODELS: {served}"
+        if len(r["system_fingerprints"]) > len(r["response_models"]):
+            # More backends than names: at least one served name changed
+            # its fingerprint within the run — the silent-drift case.
+            fps = ", ".join(f"{k} x{v}" for k, v in
+                            sorted(r["system_fingerprints"].items()))
+            line += (f"  {len(r['system_fingerprints'])} BACKEND "
+                     f"FINGERPRINTS: {fps}")
         if r["dropped_params"]:
             dropped = ", ".join(f"{k} x{v}" for k, v in
                                 sorted(r["dropped_params"].items()))
@@ -1323,6 +1347,9 @@ class LLM:
     def __init__(self, model=DEFAULT_MODEL, system_prompt=None, temperature=DEFAULT_TEMPERATURE,
                  max_tokens=DEFAULT_MAX_TOKENS, stash=None, cache_ttl=None,
                  usage=None, raw_log=None, sampling=None, usage_log=None):
+        # Before anything else: a cache_ttl the provider rejects would
+        # otherwise fail every call, each burning its whole retry budget.
+        check_cache_ttl(model, cache_ttl)
         self.model = model
         self.system_prompt = system_prompt
         self.temperature = temperature
@@ -2130,6 +2157,8 @@ class LLM:
                             "cache_write_tokens": 0, "reasoning_tokens": 0,
                             "response_model":
                                 per_item_usage[i].get("response_model"),
+                            "system_fingerprint":
+                                per_item_usage[i].get("system_fingerprint"),
                             "duplicate_of": i,
                         }
                 if verbose:

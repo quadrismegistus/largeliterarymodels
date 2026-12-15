@@ -52,7 +52,7 @@ def _merge_per_item(dst, src_items):
             "index": i, "calls": 0, "input_tokens": 0,
             "output_tokens": 0, "cache_read_tokens": 0,
             "cache_write_tokens": 0, "reasoning_tokens": 0,
-            "response_model": None,
+            "response_model": None, "system_fingerprint": None,
         })
         for k in ("calls", "input_tokens", "output_tokens",
                   "cache_read_tokens", "cache_write_tokens",
@@ -60,6 +60,8 @@ def _merge_per_item(dst, src_items):
             row[k] = row.get(k, 0) + entry.get(k, 0)
         if entry.get("response_model"):
             row["response_model"] = entry["response_model"]
+        if entry.get("system_fingerprint"):
+            row["system_fingerprint"] = entry["system_fingerprint"]
         if "duplicate_of" in entry:
             row["duplicate_of"] = entry["duplicate_of"]
 

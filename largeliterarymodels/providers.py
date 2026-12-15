@@ -462,7 +462,8 @@ def serialize_response(response):
 
 def _usage(input_tokens=0, output_tokens=0, cache_read_tokens=0,
            cache_write_tokens=0, reasoning_tokens=0, reasoning_reported=False,
-           reasoning_observed=False, response_model=None):
+           reasoning_observed=False, response_model=None,
+           system_fingerprint=None):
     """Normalised token counts.
 
     `reasoning_tokens` is a BREAKDOWN of output_tokens, not an addition to it:
@@ -499,6 +500,13 @@ def _usage(input_tokens=0, output_tokens=0, cache_read_tokens=0,
         # that serves one checkpoint and names another. "The id the server
         # reported having served" is the strongest honest reading.
         "response_model": response_model,
+        # OpenAI-compatible backend fingerprint (OpenAI, DeepSeek). For
+        # DeepSeek it is the ONLY version handle: response_model is an
+        # undated name (and deepseek-v4-flash now reports 'deepseek-flash'),
+        # while the fingerprint was measured stable per model across calls
+        # and thinking settings (2026-12-14). A change is the drift signal.
+        # Self-reported, like response_model; None where not sent.
+        "system_fingerprint": system_fingerprint,
     }
 
 
@@ -577,6 +585,7 @@ def _usage_openai_compat(response):
     cache_write_tokens stays 0 and hit rate is read/(read+uncached input).
     """
     served = getattr(response, "model", None)
+    fingerprint = getattr(response, "system_fingerprint", None)
     # Second reasoning signal, independent of the token counter: the
     # chain-of-thought body itself. Measured live on DeepSeek both appear
     # and disappear together; the redundancy is for the day they do not.
@@ -588,7 +597,7 @@ def _usage_openai_compat(response):
         # Local servers routinely omit usage; the served id and any
         # reasoning body are still on the response.
         return _usage(reasoning_observed=bool(reasoning_body),
-                      response_model=served)
+                      response_model=served, system_fingerprint=fingerprint)
     cached = getattr(u, "prompt_cache_hit_tokens", None)
     if cached is None:
         details = getattr(u, "prompt_tokens_details", None)
@@ -610,6 +619,7 @@ def _usage_openai_compat(response):
         reasoning_reported=reasoning is not None,
         reasoning_observed=bool(reasoning) or bool(reasoning_body),
         response_model=served,
+        system_fingerprint=fingerprint,
     )
 
 
@@ -1872,6 +1882,31 @@ def _response_text(content, model, stop_reason=None):
     )
 
 
+_ANTHROPIC_CACHE_TTLS = (None, "5m", "1h")
+
+
+def check_cache_ttl(model, cache_ttl):
+    """Raise ValueError if `cache_ttl` cannot reach this model's provider.
+
+    cache_ttl is the PROVIDER's prompt-cache lifetime, not how long the
+    local stash keeps results (the stash never expires). Anthropic accepts
+    only "5m" or "1h"; anything else is a 400 on every call, and each item
+    then burned its full retry budget on the same error — a Task with
+    cache_ttl="168h" failed every call on claude-fable-5-2 while running
+    fine on DeepSeek, which ignores the field (dialectics seat, 2026-12).
+    Called where the client is built, so a bad value fails once, before
+    any call. Other routes have no TTL parameter and ignore it, as
+    documented on _Administered.cache_ttl.
+    """
+    if (_routes_to_anthropic(model.lower())
+            and cache_ttl not in _ANTHROPIC_CACHE_TTLS):
+        raise ValueError(
+            f"cache_ttl={cache_ttl!r} is not valid for {model!r}: it sets "
+            f"Anthropic's PROMPT-cache lifetime, which accepts only '5m' or "
+            f"'1h' (or None for the default). It is not a stash expiry — "
+            f"the local cache does not expire.")
+
+
 def anthropic_request_params(prompt, model="claude-sonnet-4-6",
                              system_prompt=None, temperature=0.7,
                              max_tokens=4096, images=None, cache_ttl=None,
@@ -1935,6 +1970,7 @@ def anthropic_request_params(prompt, model="claude-sonnet-4-6",
     # as cacheable. Task batches reuse the same system across hundreds-to-thousands
     # of calls; the per-call user message is tiny. Caching cuts input cost ~10x on
     # cache hits. Below the model's cache threshold Anthropic silently skips.
+    check_cache_ttl(model, cache_ttl)
     if system_prompt:
         cache_control = {"type": "ephemeral"}
         if cache_ttl:

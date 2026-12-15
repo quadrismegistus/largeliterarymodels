@@ -503,6 +503,7 @@ def _usage_from_openai_dict(body):
         reasoning_reported=reasoning is not None,
         reasoning_observed=bool(reasoning),
         response_model=body.get("model"),
+        system_fingerprint=body.get("system_fingerprint"),
     )
 
 
@@ -604,6 +605,7 @@ def _record_item(per_item_usage, idx, usage, transport):
         "index": idx, "calls": 0, "input_tokens": 0, "output_tokens": 0,
         "cache_read_tokens": 0, "cache_write_tokens": 0,
         "reasoning_tokens": 0, "response_model": None,
+        "system_fingerprint": None,
     })
     entry["calls"] += 1
     entry["transport"] = transport
@@ -612,6 +614,8 @@ def _record_item(per_item_usage, idx, usage, transport):
         entry[k] += usage.get(k, 0)
     if usage.get("response_model"):
         entry["response_model"] = usage["response_model"]
+    if usage.get("system_fingerprint"):
+        entry["system_fingerprint"] = usage["system_fingerprint"]
 
 
 class BatchHandle:

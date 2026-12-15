@@ -185,7 +185,8 @@ def fake(monkeypatch):
     def call(prompt, model, sampling, max_tokens=256, stop=None, seed=None,
              base_url=None, timeout=None, usage_sink=None, **kw):
         calls.append(dict(prompt=prompt, model=model, sampling=sampling,
-                          seed=seed, base_url=base_url))
+                          seed=seed, base_url=base_url,
+                          num_ctx=kw.get("num_ctx")))
         if "FAIL" in prompt:
             raise C.CompletionError("503 busy")
         body = _ollama_body(f"{prompt}|{seed}", model="m")
@@ -313,6 +314,142 @@ class TestAdministration:
         assert r["sampling"] == PINS
         assert r["provenance"] == {"base_score": 0.4}
         assert r["wire"].startswith("ollama /api/generate raw")
+
+
+# ---- context overflow ---------------------------------------------------
+
+class TestOllamaNoRewrite:
+    """Ollama cuts an over-long prompt from the front and shifts the context
+    mid-generation unless told not to (measured 2026-12-15). A memory prefix
+    silently cut is a different administration keyed as the intended one."""
+
+    def test_every_ollama_request_refuses_rewrites(self):
+        _, body = C._request("ollama", "x", "P", PINS, 9, None, None)
+        assert body["truncate"] is False and body["shift"] is False
+        assert "num_ctx" not in body["options"]
+
+    def test_num_ctx_is_an_ollama_option(self):
+        _, body = C._request("ollama", "x", "P", PINS, 9, None, None, 8192)
+        assert body["options"]["num_ctx"] == 8192
+
+    def test_num_ctx_refused_off_ollama(self):
+        with pytest.raises(ValueError, match="num_ctx"):
+            C._request("openai", "org/m", "P", PINS, 9, None, None, 8192)
+
+    def test_the_refusal_is_keyed_on_ollama_only(self):
+        _, _, k = _task()._prepare("P", "ollama/x")
+        assert k["truncate"] is False and k["shift"] is False
+        _, _, k2 = _task()._prepare("P", "featherless/org/m")
+        assert "truncate" not in k2 and "shift" not in k2
+
+    def test_num_ctx_reaches_the_call_and_not_the_key(self, fake):
+        # Not identity: with rewrites refused it decides whether a call
+        # succeeds, never what the model saw.
+        a, b = _task(num_ctx=2048), _task(num_ctx=8192)
+        b._stash = a._stash
+        assert a._prepare("P", "ollama/x")[2] == b._prepare("P", "ollama/x")[2]
+        a.run("P")
+        assert fake[0]["num_ctx"] == 2048
+        b.run("P")
+        assert len(fake) == 1
+
+    def test_overflow_is_an_error_row_not_a_stash_entry(self, monkeypatch):
+        msg = ('{"error":"request (841 tokens) exceeds the available '
+               'context size (256 tokens), try increasing it"}')
+        monkeypatch.setattr("httpx.post",
+                            lambda *a, **k: _Resp(400, text=msg))
+        t = _task(num_ctx=256)
+        errors = {}
+        out = t.map(["P"], errors=errors)
+        assert out == [None] and "841 tokens" in str(errors[0])
+        assert len(t._stash) == 0
+
+    def test_record_states_the_overflow_rule(self, fake):
+        r = _task(num_ctx=4096).administration_record()
+        assert r["num_ctx"] == 4096
+        assert r["context_overflow"].startswith("refused")
+
+
+# ---- featherless as a chat route -----------------------------------------
+
+class TestFeatherlessChat:
+    M = "featherless/deepseek-ai/DeepSeek-V3-0324"
+
+    def test_routes_local_never_to_a_frontier_provider(self):
+        # ids carry deepseek/gpt/gemini inside them; the prefix must win
+        for m in (self.M, "featherless/openai/gpt-oss-20b",
+                  "featherless/google/gemma-3-27b-it"):
+            assert P.route_provider(m) is P.call_local
+            assert P.provider_route(m) == "local"
+            assert P.thinking_fingerprint(m) is None
+            assert P.effective_temperature(m, 0.0) == 0.0
+
+    def test_sampling_pins_unmeasured(self):
+        with pytest.raises(SamplingUnmeasured):
+            P.effective_sampling(self.M, {"top_p": 0.9, "top_k": 0})
+
+    def test_hosted_address_ignores_local_override(self, monkeypatch):
+        monkeypatch.delenv("FEATHERLESS_BASE_URL", raising=False)
+        monkeypatch.setenv("LOCAL_BASE_URL", "http://127.0.0.1:9999/v1")
+        assert (P._resolve_local_base_url(self.M)
+                == "https://api.featherless.ai/v1")
+        assert (P._resolve_local_base_url("vllm/x")
+                == "http://127.0.0.1:9999/v1")
+
+    def _client(self, seen):
+        class _Msg:
+            content = "ok"
+
+        class _R:
+            model = "deepseek-ai/DeepSeek-V3-0324"
+            choices = [type("C", (), {"message": _Msg})]
+            usage = None
+            system_fingerprint = None
+
+        def create(**kw):
+            seen.append(kw)
+            return _R()
+        return type("Cl", (), {"chat": type("Ch", (), {"completions": type(
+            "Co", (), {"create": staticmethod(create)})})})
+
+    def test_sends_the_hosted_key_and_no_llamacpp_options(self, monkeypatch):
+        monkeypatch.setenv("FEATHERLESS_API_KEY", "fk")
+        seen, built = [], []
+
+        def cached(key, factory):
+            built.append(key)
+            return self._client(seen)
+        monkeypatch.setattr(P, "_cached_client", cached)
+        import openai
+        monkeypatch.setattr(openai, "OpenAI",
+                            lambda **kw: built.append(kw) or None)
+        assert P.call_local("hi", model=self.M) == "ok"
+        assert seen[0]["model"] == "deepseek-ai/DeepSeek-V3-0324"
+        assert "cache_prompt" not in (seen[0].get("extra_body") or {})
+        assert built[0][3] == "FEATHERLESS_API_KEY"
+
+    def test_missing_key_raises_before_any_call(self, monkeypatch):
+        monkeypatch.delenv("FEATHERLESS_API_KEY", raising=False)
+        with pytest.raises(RuntimeError, match="FEATHERLESS_API_KEY"):
+            P.call_local("hi", model=self.M)
+
+    def test_local_servers_still_get_the_placeholder(self, monkeypatch):
+        monkeypatch.setenv("FEATHERLESS_API_KEY", "fk")
+        keys = []
+        import openai
+        monkeypatch.setattr(openai, "OpenAI",
+                            lambda **kw: keys.append(kw["api_key"]))
+        monkeypatch.setattr(P, "_cached_client", lambda k, f: (f(), self._client([]))[1])
+        P.call_local("hi", model="vllm/x")
+        P.call_local("hi", model=self.M)
+        assert keys == ["local", "fk"]
+
+    def test_no_batch_and_no_invented_price(self):
+        from largeliterarymodels import batch, costs
+        with pytest.raises(ValueError):
+            batch._validate_batchable(self.M)
+        r = costs.price(self.M, fresh=1000, output=100)
+        assert r["usd"] == 0.0 and "subscription" in r["warnings"][0]
 
 
 # ---- the probe ----------------------------------------------------------

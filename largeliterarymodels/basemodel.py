@@ -50,18 +50,22 @@ import logging
 import types
 
 from .administered import _Administered
-from .completions import (REQUIRED_SAMPLING, call_completion,
-                          check_sampling, checkpoint_identity, parse, route)
+from .completions import (OLLAMA_NO_REWRITE, REQUIRED_SAMPLING,
+                          call_completion, check_sampling,
+                          checkpoint_identity, parse, route)
 from .llm import BatchAborted, _record_item_usage, _resolve_breaker, _stash_read
 
 log = logging.getLogger(__name__)
 
 
 def _make_completion_key(prompt, model, sampling, max_tokens, stop,
-                         metadata=None, sample=None):
+                         metadata=None, sample=None, wire_pins=None):
     key = {"prompt": prompt, "model": model}
     key.update(sampling)
     key["max_tokens"] = max_tokens
+    # Route-level settings that change what the model is shown (Ollama's
+    # truncate/shift): flat, and only on the route that sends them.
+    key.update(wire_pins or {})
     if stop:
         key["stop"] = list(stop)
     if metadata:
@@ -83,6 +87,11 @@ class BaseModelTask(_Administered):
     stop = None
     #: Server address override; None = the route's default or its env var.
     base_url = None
+    #: Ollama only: the context window to load the model with. Not keyed:
+    #: the route refuses any prompt that would not fit (truncate=false,
+    #: shift=false), so num_ctx decides whether a call SUCCEEDS, never what
+    #: the model saw. None = the server's default, which may be small.
+    num_ctx = None
     num_workers = 4
     timeout = 300.0
     #: Free-form facts about the checkpoint that the server cannot report:
@@ -91,7 +100,8 @@ class BaseModelTask(_Administered):
     provenance = None
 
     _KNOWN_ATTRS_HINT = ("name, model, sampling, max_tokens, stop, base_url, "
-                         "num_workers, timeout, provenance, usage_log")
+                         "num_ctx, num_workers, timeout, provenance, "
+                         "usage_log")
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -124,8 +134,10 @@ class BaseModelTask(_Administered):
         sent = self._governing(model)
         if sample is not None and "seed" in sent:
             sent["seed"] = sent["seed"] + int(sample)
-        key = _make_completion_key(prompt, model, sent, self.max_tokens,
-                                   self.stop, metadata, sample)
+        wire = route(model)[1]
+        key = _make_completion_key(
+            prompt, model, sent, self.max_tokens, self.stop, metadata,
+            sample, OLLAMA_NO_REWRITE if wire == "ollama" else None)
         return prompt, sent, key
 
     def administration_record(self, model=None):
@@ -146,6 +158,10 @@ class BaseModelTask(_Administered):
             "required_sampling": list(REQUIRED_SAMPLING),
             "max_tokens": self.max_tokens,
             "stop": list(self.stop) if self.stop else None,
+            "num_ctx": self.num_ctx,
+            "context_overflow": ("refused (truncate=false, shift=false)"
+                                 if wire == "ollama" else
+                                 "server's own (OpenAI-style servers 400)"),
             "checkpoint": checkpoint_identity(model, self.base_url),
             "provenance": self.provenance,
             "package_version": _package_version(),
@@ -159,7 +175,7 @@ class BaseModelTask(_Administered):
         return call_completion(
             prompt, model, sampling, max_tokens=self.max_tokens,
             stop=self.stop, seed=seed, base_url=self.base_url,
-            timeout=self.timeout, usage_sink=usage_sink)
+            timeout=self.timeout, usage_sink=usage_sink, num_ctx=self.num_ctx)
 
     def run(self, item, model=None, metadata=None, sample=None, force=False):
         """One continuation for one item; returns a `Completion`."""

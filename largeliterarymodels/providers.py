@@ -810,8 +810,15 @@ def _warn_if_below_cache_floor(model, system_prompt):
 # fingerprint helpers so the two cannot drift: a model that routes to a
 # provider must be fingerprinted by that provider's rules.
 
+#: OpenAI-compatible chat servers that serve open weights. featherless/ is
+#: hosted, but belongs here: it is the same wire, and its model ids
+#: (deepseek-ai/..., openai/gpt-oss-...) must never fall through to a
+#: frontier provider's name test.
+_LOCAL_PREFIXES = ("local/", "ollama/", "vllm/", "lmstudio/", "featherless/")
+
+
 def _routes_to_local(model_lower):
-    return model_lower.startswith(("local/", "ollama/", "vllm/", "lmstudio/"))
+    return model_lower.startswith(_LOCAL_PREFIXES)
 
 
 def _routes_to_claude_cli(model_lower):
@@ -870,7 +877,7 @@ def route_provider(model):
         raise ValueError(
             f"Cannot determine provider for model '{model}'. "
             f"Model name should contain 'claude', 'gpt', or 'gemini', "
-            f"or use a prefix like 'anthropic/', 'openai/', 'google/', 'deepseek/', 'claude-cli/', 'typesafe/', or 'local/'."
+            f"or use a prefix like 'anthropic/', 'openai/', 'google/', 'deepseek/', 'claude-cli/', 'typesafe/', 'featherless/', or 'local/'."
         )
 
 
@@ -878,7 +885,7 @@ def _strip_prefix(model):
     """Remove provider prefix like 'anthropic/' or 'openai/' from model name."""
     for prefix in ("anthropic/", "openai/", "google/", "deepseek/",
                    "claude-cli/", "typesafe/", "local/", "ollama/", "vllm/",
-                   "lmstudio/"):
+                   "lmstudio/", "featherless/"):
         if model.lower().startswith(prefix):
             return model[len(prefix):]
     return model
@@ -2531,10 +2538,16 @@ def call_google(prompt, model="gemini-3.8-flash", system_prompt=None,
     return text
 
 
+#: prefix -> the env var holding its key. Everything else on the local
+#: route sends the placeholder "local".
+_HOSTED_LOCAL_KEYS = {"featherless": "FEATHERLESS_API_KEY"}
+
+
 _LOCAL_BACKEND_DEFAULTS = {
     "ollama":   "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",
     "vllm":     "http://localhost:8000/v1",
+    "featherless": "https://api.featherless.ai/v1",
     # "local/" has no canonical backend; falls through to LOCAL_BASE_URL
     # or Ollama's port as the final default.
 }
@@ -2563,6 +2576,11 @@ def _resolve_local_base_url(model: str) -> str:
         per_backend = os.getenv(f"{prefix.upper()}_BASE_URL")
         if per_backend:
             return per_backend
+    if prefix in _HOSTED_LOCAL_KEYS:
+        # A hosted route never takes LOCAL_BASE_URL: that override exists
+        # for a machine's own server, and following it would send the
+        # hosted key to whatever is listening there.
+        return _LOCAL_BACKEND_DEFAULTS[prefix]
 
     global_override = os.getenv("LOCAL_BASE_URL")
     if global_override:
@@ -2572,6 +2590,11 @@ def _resolve_local_base_url(model: str) -> str:
         return _LOCAL_BACKEND_DEFAULTS[prefix]
 
     return "http://localhost:11434/v1"
+
+
+def _local_prefix(model):
+    head = model.split("/", 1)[0].lower()
+    return head if "/" in model else None
 
 
 def call_local(prompt, model="llama3.3", system_prompt=None,
@@ -2586,7 +2609,10 @@ def call_local(prompt, model="llama3.3", system_prompt=None,
     `<BACKEND>_BASE_URL` env var. `LOCAL_BASE_URL` still works as a global
     override that wins over the per-backend defaults.
 
-    No API key required; the OpenAI SDK needs a non-empty string so we pass 'local'.
+    No API key required; the OpenAI SDK needs a non-empty string so we pass
+    'local'. Exception: `featherless/<org>/<model>` is hosted, reads
+    FEATHERLESS_API_KEY, and ignores LOCAL_BASE_URL. Featherless applies the
+    model's own chat template server-side.
 
     Quality caveat: open-weight models are meaningfully below API-tier Claude
     and GPT for structured extraction with multilingual content, specialist
@@ -2598,10 +2624,17 @@ def call_local(prompt, model="llama3.3", system_prompt=None,
     from openai import OpenAI
 
     base_url = _resolve_local_base_url(model)
+    prefix = _local_prefix(model)
+    key_env = _HOSTED_LOCAL_KEYS.get(prefix)
+    api_key = "local"
+    if key_env:
+        api_key = os.getenv(key_env)
+        if not api_key:
+            raise RuntimeError(f"{key_env} is not set")
     client = _cached_client(
-        ("local", base_url, timeout),
-        lambda: OpenAI(api_key="local", base_url=base_url) if timeout is None
-        else OpenAI(api_key="local", base_url=base_url, timeout=timeout),
+        ("local", base_url, timeout, key_env),
+        lambda: OpenAI(api_key=api_key, base_url=base_url) if timeout is None
+        else OpenAI(api_key=api_key, base_url=base_url, timeout=timeout),
     )
     # Before the strip: a stripped local id ("qwen3.5-35b") routes nowhere.
     governing, sampling_dropped = effective_sampling(
@@ -2613,7 +2646,8 @@ def call_local(prompt, model="llama3.3", system_prompt=None,
     # Disable thinking mode for qwen3.5+ which defaults to reasoning — otherwise
     # max_tokens gets burned in `reasoning_content` leaving empty `content`. The
     # OpenAI-compat layer forwards this to Qwen's chat template.
-    extra_body = {"cache_prompt": True}
+    # cache_prompt is llama.cpp's; a hosted server has no use for it.
+    extra_body = {} if key_env else {"cache_prompt": True}
     if "qwen" in model.lower():
         extra_body["chat_template_kwargs"] = {"enable_thinking": False}
 

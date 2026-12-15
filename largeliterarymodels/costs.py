@@ -65,7 +65,8 @@ _DATED_VARIANT_RE = re.compile(r"^(?P<base>.+)-post-(?P<date>\d{4}-\d{2}-\d{2})$
 
 
 def _is_local(model):
-    return model.lower().startswith(("local/", "ollama/", "vllm/", "lmstudio/"))
+    return model.lower().startswith(("local/", "ollama/", "vllm/", "lmstudio/",
+                                     "featherless/"))
 
 
 def resolve(model, on=None):
@@ -249,6 +250,13 @@ def price(model, fresh=0, cached=0, output=0, cache_write_5m=0,
     breakdown), warnings (list of strings a methods note should read),
     provider, model (the table row used), pricing_date.
     """
+    if model.lower().startswith("featherless/"):
+        return {
+            "provider": "featherless", "model": model, "usd": 0.0,
+            "usd_list": 0.0, "lines": {}, "pricing_date": pricing_date(),
+            "warnings": ["featherless: flat subscription, no per-token "
+                         "price; $0 here is marginal cost, not the plan."],
+        }
     if _is_local(model):
         return {
             "provider": "local", "model": model, "usd": 0.0, "usd_list": 0.0,

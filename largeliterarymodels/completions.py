@@ -83,6 +83,20 @@ _PREFIXES = {
 #: Ollama's names for the parameters, where they differ.
 _OLLAMA_NAMES = {"repetition_penalty": "repeat_penalty"}
 
+#: Sent on EVERY Ollama call, and keyed, because Ollama's defaults rewrite
+#: the prompt without saying so. Measured 2026-12-15, Ollama 0.40.19,
+#: llama_w_poetry_8b_q8, an 841-token prompt:
+#:   - num_ctx=256, defaults: HTTP 200, prompt_eval_count=131 — the front of the
+#:     prompt cut silently. With truncate=false: 400 "request (841 tokens)
+#:     exceeds the available context size (256 tokens)".
+#:   - num_ctx=856 (prompt fits, 15 tokens spare), num_predict=40,
+#:     defaults: 40 tokens generated — the context SHIFTED mid-generation,
+#:     discarding early prompt with no signal. With shift=false: 15 tokens,
+#:     done_reason "length".
+#: A memory prefix that is silently cut is a different administration
+#: keyed as the intended one, so the route refuses instead.
+OLLAMA_NO_REWRITE = {"truncate": False, "shift": False}
+
 #: prefix -> the measurement that licenses pinning there. Only an instrument
 #: may add a row: `litmod probe-completion --model <prefix>/<m>` prints one.
 #: A row is a fact about the server software at that version, not about the
@@ -173,7 +187,8 @@ def check_sampling(model, sampling, allow_unmeasured=False):
             if sampling.get(p) is not None}
 
 
-def _request(wire, name, prompt, sampling, max_tokens, stop, seed):
+def _request(wire, name, prompt, sampling, max_tokens, stop, seed,
+             num_ctx=None):
     if wire == "ollama":
         options = {_OLLAMA_NAMES.get(k, k): v for k, v in sampling.items()
                    if k != "seed"}
@@ -182,8 +197,16 @@ def _request(wire, name, prompt, sampling, max_tokens, stop, seed):
             options["stop"] = list(stop)
         if seed is not None:
             options["seed"] = seed
+        if num_ctx is not None:
+            options["num_ctx"] = int(num_ctx)
         return "/api/generate", {"model": name, "prompt": prompt, "raw": True,
-                                 "stream": False, "options": options}
+                                 "stream": False, "options": options,
+                                 **OLLAMA_NO_REWRITE}
+    if num_ctx is not None:
+        raise ValueError(
+            "num_ctx is an Ollama option; OpenAI-style servers fix the "
+            "context at launch (vLLM --max-model-len) and refuse an "
+            "over-long prompt with a 400 rather than cutting it.")
     body = {"model": name, "prompt": prompt, "max_tokens": max_tokens,
             "n": 1, "stream": False}
     body.update({k: v for k, v in sampling.items() if k != "seed"})
@@ -199,7 +222,7 @@ _RETRYABLE = (429, 500, 502, 503, 504)
 
 def call_completion(prompt, model, sampling, max_tokens=256, stop=None,
                     seed=None, base_url=None, timeout=300.0, retries=4,
-                    usage_sink=None, allow_unmeasured=False):
+                    usage_sink=None, allow_unmeasured=False, num_ctx=None):
     """One completion; return the server's RAW response body (a dict).
 
     Raw for the reason the stash stores raw text everywhere else: a later
@@ -213,7 +236,7 @@ def call_completion(prompt, model, sampling, max_tokens=256, stop=None,
     governing = check_sampling(model, sampling, allow_unmeasured)
     _, wire, url, name, key_env = route(model, base_url)
     path, body = _request(wire, name, prompt, governing, max_tokens, stop,
-                          seed)
+                          seed, num_ctx)
     headers = {}
     if key_env:
         key = os.getenv(key_env)

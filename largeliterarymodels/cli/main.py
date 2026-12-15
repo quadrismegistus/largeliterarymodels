@@ -5,6 +5,7 @@ Subcommands:
     litmod show     <TaskName>
     litmod doctor   [--provider anthropic,openai,...] [--cheap-only]
     litmod probe-sampling --model M [--param top_p] [--n N] [--yes]
+    litmod probe-completion --model ollama/M|featherless/M|vllm/M [--n N]
     litmod render   <TaskName> [--item TEXT | --item-file F | --fixture]
     litmod smoke    <TaskName> --model M[,M2,...]
     litmod run      <TaskName> --input CSV --model M [--output CSV]
@@ -128,6 +129,27 @@ def cmd_render(args) -> int:
     else:
         print(text)
     return 0
+
+
+def cmd_probe_completion(args) -> int:
+    """Measure the raw completion route's decoder; print the _MEASURED row."""
+    import datetime
+
+    from ..completions import REQUIRED_SAMPLING, probe, route
+    rep = probe(args.model, n=args.n, base_url=args.base_url)
+    print(json.dumps(rep, indent=2, ensure_ascii=False))
+    if rep["verdict"] == "NO_SPREAD":
+        print("\nNothing measured: the neutral arm did not spread.")
+        return 1
+    prefix = route(args.model)[0]
+    row = {"date": datetime.date.today().isoformat(),
+           "server": "<server and version>", "via": route(args.model)[3],
+           "governs": tuple(p for p in REQUIRED_SAMPLING
+                            if p in rep["governs"]),
+           "seed_reproduces": rep["seed_reproduces"]}
+    print(f"\n# completions._MEASURED row (fill in server):\n"
+          f"{prefix!r}: {row!r},")
+    return 0 if rep["verdict"] == "ALL_GOVERN" else 1
 
 
 def cmd_price(args) -> int:
@@ -536,6 +558,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument('--yes', action='store_true',
                     help='skip the spend confirmation')
     sp.set_defaults(func=_cmd_probe_sampling)
+
+    sp = sub.add_parser(
+        'probe-completion',
+        help='measure whether the raw completion route honours each decoder '
+             'pin (support size); ~44 short calls, writes no stash')
+    sp.add_argument('--model', required=True,
+                    help='route-prefixed: ollama/, featherless/, vllm/, '
+                         'mlx/, local/')
+    sp.add_argument('--n', type=int, default=8)
+    sp.add_argument('--base-url', default=None)
+    sp.set_defaults(func=cmd_probe_completion)
 
     sp = sub.add_parser(
         'render',

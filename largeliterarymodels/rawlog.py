@@ -119,7 +119,7 @@ class RawLog:
         return cls(root=str(value))
 
     def record(self, key, body, transport="sync", model=None,
-               provider=None, attempt=None):
+               provider=None, attempt=None, endpoint=None):
         """Append one serialized response under the annotation's key.
 
         Never raises: the sidecar documents a run, so a failure to
@@ -140,6 +140,11 @@ class RawLog:
             "provider": provider,
             "body": body,
         }
+        if endpoint is not None:
+            # The server address, where the route lets a caller choose it
+            # (Survey base_url, completion servers). Absent otherwise, so
+            # older envelopes and hosted-only routes are unchanged.
+            envelope["endpoint"] = endpoint
         if attempt is not None:
             # Retries are administered under a modified prompt the key
             # does not show; the attempt index makes history()

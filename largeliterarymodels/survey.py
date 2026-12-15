@@ -84,9 +84,15 @@ class Survey(_Administered):
     #: parse — a Survey failure is a transport failure, not a malformed answer.
     retries = 1
     num_workers = 8
+    #: Server address. None = the model's own default: the hosted API for
+    #: Jev, http://127.0.0.1:8009 (KEV_BASE_URL) for Kev. NOT part of the
+    #: cache key — the model name is the instrument's identity and the
+    #: address is transport, as on the batch path — but recorded in
+    #: administration_record() and in each raw-sidecar envelope.
+    base_url = None
 
     _KNOWN_ATTRS_HINT = ("name, questions, model, retries, num_workers, "
-                         "usage_log, raw_log")
+                         "base_url, usage_log, raw_log")
 
     # ---- the instrument -------------------------------------------------
 
@@ -186,6 +192,7 @@ class Survey(_Administered):
             "survey": self.task_name,
             "class": type(self).__name__,
             "model": model or self.model,
+            "endpoint": _endpoint(model or self.model, self.base_url),
             # The instrument digest hashes the QUESTIONS. It cannot see a
             # change to how answers are gated, retried or parsed, so a corpus
             # collected across such a change has two administrations under one
@@ -295,9 +302,16 @@ class Survey(_Administered):
         per batch.
         """
         model = model or self.model
+        kwargs = self._with_base_url(kwargs)
         with self._run_receipt(model, metadata) as sink:
             return self._run_one(item, model, metadata, sample, force,
                                  sink or self.usage.record, kwargs)
+
+    def _with_base_url(self, kwargs):
+        """kwargs with the instance's base_url, unless the call names one."""
+        if self.base_url is not None and "base_url" not in kwargs:
+            kwargs = {**kwargs, "base_url": self.base_url}
+        return kwargs
 
     def _run_one(self, item, model, metadata, sample, force, usage_sink,
                  kwargs):
@@ -324,7 +338,8 @@ class Survey(_Administered):
             if sidecar is not None:
                 raw_sink = lambda body, a=attempt: sidecar.record(  # noqa: E731
                     key, body, transport="sync", model=model,
-                    provider="typesafe", attempt=a)
+                    provider="typesafe", attempt=a,
+                    endpoint=_endpoint(model, kwargs.get("base_url")))
             try:
                 body = providers.call_typesafe_survey(
                     state=state, questions=wire, model=model,
@@ -348,6 +363,7 @@ class Survey(_Administered):
         """
         llm_model = model or self.model
         items = list(items)
+        kwargs = self._with_base_url(kwargs)
         if not self.usage_log:
             yield from self._imap(items, llm_model, metadata_list,
                                   num_workers, force, verbose, errors,
@@ -424,7 +440,8 @@ class Survey(_Administered):
                     if sidecar is not None:
                         raw_sink = lambda body, k=key, a=attempt: sidecar.record(  # noqa: E731
                             k, body, transport="sync", model=model,
-                            provider="typesafe", attempt=a)
+                            provider="typesafe", attempt=a,
+                            endpoint=_endpoint(model, kwargs.get("base_url")))
                     body = providers.call_typesafe_survey(
                         state=state, questions=wire, model=model,
                         usage_sink=_sink(i), raw_sink=raw_sink, **kwargs)
@@ -716,6 +733,12 @@ def _compile_question(qid, q, Field):
         f"there is no schema field to make from it. Express it as a Noul, "
         f"Choice or Score to cross to a text model."
     )
+
+
+def _endpoint(model, base_url):
+    """Address a call goes to; "hosted" for the SDK's own default."""
+    from .providers import typesafe_base_url
+    return typesafe_base_url(model, base_url) or "hosted"
 
 
 class _UsageShim:

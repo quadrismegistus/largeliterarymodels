@@ -2663,7 +2663,25 @@ def call_local(prompt, model="llama3.3", system_prompt=None,
 #: anything else — a model name is not evidence of a model's behaviour, which
 #: is this package's recurring bug class.
 _TYPESAFE_PREFIX = "typesafe/"
-_TYPESAFE_FAMILIES = ("jev",)
+_TYPESAFE_FAMILIES = ("jev", "kev")
+
+#: Where a System One model is served when the caller names no address.
+#: Jev is hosted (None = the SDK's own default, or TYPESAFE_BASE_URL). Kev is
+#: an open checkpoint served locally by `python -m kev.serve`; this is that
+#: server's documented port. An explicit `base_url=` always wins.
+_TYPESAFE_DEFAULT_BASE_URLS = {"kev": ("KEV_BASE_URL", "http://127.0.0.1:8009")}
+
+
+def typesafe_base_url(model, base_url=None):
+    """The address a System One call for `model` will go to, or None for the
+    SDK's hosted default. Exposed so a receipt can record it."""
+    if base_url:
+        return base_url.rstrip("/")
+    name = _strip_prefix_typesafe(model).lower()
+    for family, (env, default) in _TYPESAFE_DEFAULT_BASE_URLS.items():
+        if _family_match(name, family):
+            return (os.getenv(env) or default).rstrip("/")
+    return None
 
 
 def _routes_to_typesafe(model_lower):
@@ -2714,7 +2732,7 @@ def _usage_typesafe(body):
 
 def call_typesafe_survey(state, questions, model="jev-latest",
                          usage_sink=None, raw_sink=None, timeout=120.0,
-                         retry=None, **kwargs):
+                         retry=None, base_url=None, **kwargs):
     """Administer a question set and return the RAW response body.
 
     Raw, deliberately, and for the same reason the annotation stash stores
@@ -2731,10 +2749,20 @@ def call_typesafe_survey(state, questions, model="jev-latest",
     from typesafe_sdk import TypeSafeClient
 
     name = _strip_prefix_typesafe(model)
-    client = _cached_client(
-        ("typesafe", name, timeout),
-        lambda: TypeSafeClient(model=name, timeout=timeout),
-    )
+    url = typesafe_base_url(model, base_url)
+    if url is None:
+        factory = lambda: TypeSafeClient(model=name, timeout=timeout)  # noqa: E731
+    else:
+        # The hosted key is never sent to another address: a self-served
+        # model (Kev) does not check it, and an arbitrary base_url is not
+        # somewhere a credential should go. TYPESAFE_LOCAL_API_KEY covers a
+        # server that does want one.
+        factory = lambda: TypeSafeClient(  # noqa: E731
+            model=name, timeout=timeout, base_url=url,
+            api_key=os.getenv("TYPESAFE_LOCAL_API_KEY") or "local")
+    # The address is part of the client's identity: one process may talk to
+    # hosted Jev and local Kev at once.
+    client = _cached_client(("typesafe", name, timeout, url), factory)
     response = (client.system_one(state=state, questions=questions, retry=retry)
                 if retry is not None
                 else client.system_one(state=state, questions=questions))

@@ -187,6 +187,32 @@ The mitigation does generalise. A gate distinguishing words from fragments needs
 
 **Not stable:** no CLI verb, no batch transport, >68 questions per call untested. `tests/fixtures/typesafe_system_one_response.json` is a recorded live response and the only thing in the suite that would notice the API changing its envelope — but it is a recording, not a contract: re-record it when the parser is touched, and expect it to be stale rather than trusting it to be current.
 
+## BaseModelTask — raw completions, no chat template (experimental, 2026-12-15)
+
+A third sibling on `_Administered`, for base (pretrained, non-instruct) models: a string goes in, a continuation comes out, and nothing wraps the prompt. `completions.py` is the route; `basemodel.py` is the Task.
+
+```python
+class Continue(BaseModelTask):
+    model = "ollama/llama_w_poetry_8b_q8"      # or featherless/meta-llama/Llama-3.1-8B
+    sampling = {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": 0.0,
+                "repetition_penalty": 1.0, "seed": 7}
+    max_tokens = 60
+out = Continue().map(prompts, n=8)        # 8 continuations per prompt
+Continue().df                              # one row per continuation
+```
+
+**Every decoder pin is required** (`temperature, top_p, top_k, min_p, repetition_penalty`); a missing one raises. Base-model servers truncate unasked (Ollama defaults to top_k 40, top_p 0.9, repeat_penalty 1.1), so "unset" would mean "whatever this server did", and for a distributional measurement that is the variable. Neutral is `completions.NEUTRAL_SAMPLING`. Every pin enters the key flat, as on the extract path.
+
+**Routes** by prefix: `ollama/` (native `/api/generate` with `raw: true`, because Ollama's `/v1/completions` may apply the model's template; `repetition_penalty` is sent as `repeat_penalty`), `featherless/` (`FEATHERLESS_API_KEY`), `vllm/`, `mlx/`, `local/` (OpenAI-style `/v1/completions`). `base_url` is transport, not identity: never keyed, recorded in `administration_record()["endpoint"]`.
+
+**A server is refused until measured** (`SamplingUnmeasured`); `completions._MEASURED` holds the measured ones with date and model. `litmod probe-completion --model <prefix>/<m>` measures it (~44 short calls, no stash): a neutral arm must spread (≥n/2 distinct of n=8 seeds) or nothing was measured (`NO_SPREAD`); then each extreme (temperature 0, top_k 1, top_p 0.01, min_p 0.99) must collapse support to **≤2**, repetition penalty 1.8 must change a greedy continuation, and a pinned seed must reproduce. ≤2 rather than 1 because threshold filters keep exact logit ties: on Featherless Llama-3.1-8B, top_k=1 and min_p=0.99 each gave 2/8, the same two continuations chosen by the same seeds in both arms (24-call inspection); only temperature 0 is true argmax there. Measured 2026-12-15: Ollama 0.40.19 (llama_w_poetry_8b_q8) and Featherless (meta-llama/Llama-3.1-8B) — all five govern, seed reproduces. Stated limit: the probe shows an extreme governs, not that the neutral value is truly off.
+
+**Replicates under a seed**: `sample=i` sends `seed + i`, and the key records the seed actually sent, so n replicates are n distinct, reproducible cells. Unseeded replicates are distinct cells by `sample` alone.
+
+**Receipts**: the stash value is the server's whole body, so there is no raw sidecar (`raw_log` raises). `run()` writes a usage record even on a cache hit, as `map()` does. `finish_reason == "length"` surfaces as `Completion.truncated` and in `df`; it is flagged, not retried. `administration_record()` carries `chat_template: None`, every pin, the endpoint, `checkpoint` (Ollama: digest, size, quantisation, from `/api/tags`; None on routes that expose nothing) and caller-supplied `provenance` (e.g. a base-ness probe score). Neither checkpoint nor provenance is keyed: a re-pulled Ollama tag under one name shares cells, so record the digest per run and compare.
+
+**Survey `base_url`**: `Survey(base_url=...)` sends System One calls to a self-hosted server. `kev-*` routes to TypeSafe and defaults to `KEV_BASE_URL` or `http://127.0.0.1:8009`. A non-hosted address gets `TYPESAFE_LOCAL_API_KEY` or `"local"`, never the hosted key. Not keyed; recorded as `endpoint` in `administration_record()` and in each sidecar envelope. Kev answered with the Jev envelope (model, answers, usage, latency_ms) but names itself only `kev-latest`, so it has no version handle: record its run id yourself.
+
 ## Provider drift — the recurring bug class
 
 Every provider bug this package has shipped has the same shape: **the code is

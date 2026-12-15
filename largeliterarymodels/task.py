@@ -69,9 +69,14 @@ class Task(_Administered):
     # one on a model family nobody has measured raises rather than guessing;
     # see providers.effective_sampling for why neither guess is safe.
     sampling = None
+    # Hard spend cap in USD, per run: each run()/map()/imap() call gets a
+    # fresh budget, enforced before every provider call (llm._Budget). A
+    # call that could cross it raises BudgetExceeded (a BatchAborted)
+    # instead of being made. Overridable per call: map(..., max_usd=2.0).
+    max_usd = None
 
     _KNOWN_ATTRS_HINT = ("name, schema, system_prompt, examples, retries, "
-                         "temperature, max_tokens, sampling, model")
+                         "temperature, max_tokens, sampling, model, max_usd")
     def human_stash(self, annotator: str = 'default'):
         """JSONL-backed stash for human annotations by this annotator.
 
@@ -101,8 +106,12 @@ class Task(_Administered):
             )
         return self._human_stashes[annotator]
 
-    def _get_llm(self, model=None):
-        """Get an LLM instance using this task's stash."""
+    def _get_llm(self, model=None, max_usd=None):
+        """Get an LLM instance using this task's stash.
+
+        A fresh LLM per run means a fresh budget per run: max_usd caps one
+        run()/map()/imap() call, not the task's lifetime.
+        """
         return LLM(
             model=model or getattr(self, 'model', None) or DEFAULT_MODEL,
             temperature=self.temperature,
@@ -114,6 +123,7 @@ class Task(_Administered):
             usage=self.usage,
             raw_log=self._resolved_raw_log(),
             sampling=self.sampling,
+            max_usd=max_usd if max_usd is not None else self.max_usd,
         )
 
     # Delimiters for the hand/second-coder path (render_instrument). Class
@@ -124,7 +134,7 @@ class Task(_Administered):
     CONTRACT_REMINDER = "Respond with ONLY the JSON described above."
 
     def run(self, prompt, model=None, system_prompt=None, examples=None,
-            images=None, metadata=None, force=False, **kwargs):
+            images=None, metadata=None, force=False, max_usd=None, **kwargs):
         """Extract structured data from a single input.
 
         Args:
@@ -142,7 +152,7 @@ class Task(_Administered):
         """
         if self.schema is None:
             raise ValueError(f"Task '{self.name}' has no schema defined.")
-        llm = self._get_llm(model)
+        llm = self._get_llm(model, max_usd)
         with self._run_receipt(llm.model, metadata,
                                kwargs.get("usage_sink")) as sink:
             if sink is not None:
@@ -185,7 +195,7 @@ class Task(_Administered):
              images_list=None, metadata_list=None,
              validation_context_list=None,
              num_workers=4, force=False, verbose=False, errors=None,
-             per_item_usage=None, **kwargs):
+             per_item_usage=None, max_usd=None, **kwargs):
         """Extract structured data, yielding (index, result) as each completes.
 
         Cached items yield first, then API results in completion order.
@@ -198,7 +208,7 @@ class Task(_Administered):
         """
         if self.schema is None:
             raise ValueError(f"Task '{self.name}' has no schema defined.")
-        llm = self._get_llm(model)
+        llm = self._get_llm(model, max_usd)
         if not self.usage_log:
             yield from llm.extract_imap(
                 prompts=prompts,
@@ -239,7 +249,7 @@ class Task(_Administered):
             images_list=None, metadata_list=None,
             validation_context_list=None,
             num_workers=4, force=False, verbose=False, errors=None,
-            per_item_usage=None, batch=False, **kwargs):
+            per_item_usage=None, batch=False, max_usd=None, **kwargs):
         """Extract structured data from multiple inputs, with parallelism.
 
         Like imap but collects all results into a list in prompt order.
@@ -263,7 +273,7 @@ class Task(_Administered):
         """
         if self.schema is None:
             raise ValueError(f"Task '{self.name}' has no schema defined.")
-        llm = self._get_llm(model)
+        llm = self._get_llm(model, max_usd)
         # With usage_log on, per-item usage is ALWAYS collected into a fresh
         # internal dict, then merged into the caller's afterwards. Logging
         # directly from a caller-supplied dict double-counted: callers may

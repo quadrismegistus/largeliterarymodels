@@ -595,9 +595,13 @@ def _build_request(model, prompt, full_system, temperature, max_tokens,
             temperature=temperature, max_tokens=max_tokens,
             thinking=thinking, sampling=sampling)
         return {"model": gm, "contents": contents, "config": config}, dropped
+    effort_openai = P.openai_reasoning_setting(model, thinking)
+    extra = ({"reasoning_effort": effort_openai}
+             if effort_openai is not None else {})
     return P.openai_request_body(
         "openai", model, P.openai_messages(prompt, full_system),
-        temperature=temperature, max_tokens=max_tokens, sampling=sampling)
+        temperature=temperature, max_tokens=max_tokens, sampling=sampling,
+        **extra)
 
 
 def _record_item(per_item_usage, idx, usage, transport):

@@ -199,14 +199,30 @@ def append_usage_log(name, model, per_item, metadata_list=None,
 
 def _call_provider(prompt, model, system_prompt=None, temperature=DEFAULT_TEMPERATURE,
                    max_tokens=DEFAULT_MAX_TOKENS, images=None, usage_sink=None,
-                   raw_sink=None, failure_sink=None, **kwargs):
+                   raw_sink=None, failure_sink=None, budget=None, **kwargs):
     """Dispatch a prompt to the appropriate provider. Used as the cacheable function.
+
+    budget (a _Budget) is enforced HERE, at the one dispatch point, for the
+    same reason failure_sink is: a check wired per call site is a check
+    that gets forgotten at the fifth. It reserves before the call and
+    settles from the usage the provider reports.
 
     failure_sink counts calls that raise. It lives HERE, at the one dispatch
     point, rather than at each of the four call sites that catch: a sink
     wired per call site is a sink that gets forgotten at the fifth.
     """
     provider_fn = route_provider(model)
+    worst = seen = None
+    if budget is not None:
+        worst = budget.worst_case(prompt, system_prompt, max_tokens, images)
+        budget.reserve(worst)  # raises BudgetExceeded: no call is made
+        seen = []
+        downstream = usage_sink
+
+        def usage_sink(u, _down=downstream):
+            seen.append(u)
+            if _down is not None:
+                _down(u)
     try:
         return provider_fn(
             prompt=prompt,
@@ -223,6 +239,9 @@ def _call_provider(prompt, model, system_prompt=None, temperature=DEFAULT_TEMPER
         if failure_sink is not None:
             failure_sink(e)
         raise
+    finally:
+        if budget is not None:
+            budget.settle(worst, seen[-1] if seen else None)
 
 
 class UsageTracker:
@@ -533,6 +552,97 @@ class BatchAborted(RuntimeError):
         super().__init__(message)
         self.results = results
         self.errors = errors
+
+
+class BudgetExceeded(BatchAborted):
+    """A call was refused because it could push spend past `max_usd`.
+
+    Raised BEFORE the call that would cross the cap, never after it. A
+    subclass of BatchAborted, so map() hands back its partial results the
+    same way and completed items stay in the stash (a rerun with a larger
+    cap resumes rather than repays).
+    """
+
+
+class _Budget:
+    """A hard per-run spend cap, enforced before each provider call.
+
+    Each call RESERVES its worst case before dispatch: the prompt and
+    system text at a generous 2 characters per token (real tokenizers run
+    2.7-3.9 on this package's instruments, so this over-estimates), all of
+    it at the full uncached input rate, plus `max_tokens` of output (which
+    includes reasoning on every provider). A call whose reservation would
+    take spent + reserved past the cap raises BudgetExceeded instead. When
+    the call returns, its reservation is replaced by the cost of its actual
+    usage. Concurrent in-flight calls hold reservations, so a parallel map
+    cannot overshoot either. The cap is therefore conservative: a run can
+    stop somewhat short of it, never past it.
+
+    Stated limits: priced from the packaged table (a stale row misprices);
+    a call that raises after billing but before reporting usage is charged
+    nothing; images are reserved at 1,600 tokens each. Unknown models are
+    refused at construction, because a cap that cannot price is no cap.
+    """
+
+    _CHARS_PER_TOKEN = 2
+    _IMAGE_TOKENS = 1600
+
+    def __init__(self, model, max_usd):
+        from . import costs
+        self._costs = costs
+        self.model = model
+        self.max_usd = float(max_usd)
+        if self.max_usd <= 0:
+            raise ValueError(f"max_usd must be positive, got {max_usd!r}")
+        costs.resolve(model)  # raises ValueError on an unpriceable model
+        self.spent = 0.0
+        self.reserved = 0.0
+        self.calls = 0
+        self._lock = threading.Lock()
+
+    def _usd(self, **tokens):
+        # Sum the line items (kept to 6 dp), not the headline `usd`, which
+        # is rounded to 4 dp: at a few hundredths of a cent per call that
+        # rounding drifts by cents over a few hundred calls.
+        return sum(self._costs.price(self.model, **tokens)["lines"].values())
+
+    def worst_case(self, prompt, system_prompt, max_tokens, images):
+        chars = len(prompt or "") + len(system_prompt or "")
+        fresh = chars // self._CHARS_PER_TOKEN + 1
+        fresh += self._IMAGE_TOKENS * len(images or ())
+        return self._usd(fresh=fresh, output=max_tokens or 0)
+
+    def reserve(self, worst):
+        with self._lock:
+            if self.spent + self.reserved + worst > self.max_usd:
+                raise BudgetExceeded(
+                    f"max_usd={self.max_usd:.4f} on {self.model}: the next "
+                    f"call could cost up to ${worst:.4f} and would take spend "
+                    f"past the cap (spent ${self.spent:.4f} over "
+                    f"{self.calls} calls, ${self.reserved:.4f} reserved in "
+                    f"flight). Completed results are in the stash; rerun "
+                    f"with a larger max_usd to resume.")
+            self.reserved += worst
+
+    def settle(self, worst, usage):
+        actual = 0.0
+        if usage:
+            actual = self._usd(
+                fresh=usage.get("input_tokens", 0),
+                cached=usage.get("cache_read_tokens", 0),
+                # TTL unknown here; the 1h write rate is the higher one.
+                cache_write_1h=usage.get("cache_write_tokens", 0),
+                output=usage.get("output_tokens", 0))
+        with self._lock:
+            self.reserved -= worst
+            self.spent += actual
+            self.calls += 1
+
+    def report(self):
+        with self._lock:
+            return {"max_usd": self.max_usd, "spent_usd": round(self.spent, 6),
+                    "reserved_usd": round(self.reserved, 6),
+                    "calls": self.calls}
 
 
 class _Breaker:
@@ -1346,10 +1456,14 @@ class LLM:
 
     def __init__(self, model=DEFAULT_MODEL, system_prompt=None, temperature=DEFAULT_TEMPERATURE,
                  max_tokens=DEFAULT_MAX_TOKENS, stash=None, cache_ttl=None,
-                 usage=None, raw_log=None, sampling=None, usage_log=None):
+                 usage=None, raw_log=None, sampling=None, usage_log=None,
+                 max_usd=None):
         # Before anything else: a cache_ttl the provider rejects would
         # otherwise fail every call, each burning its whole retry budget.
         check_cache_ttl(model, cache_ttl)
+        # Hard spend cap across every call this LLM makes (see _Budget).
+        # Built here so an unpriceable model fails before any call.
+        self.budget = _Budget(model, max_usd) if max_usd is not None else None
         self.model = model
         self.system_prompt = system_prompt
         self.temperature = temperature
@@ -1402,6 +1516,8 @@ class LLM:
         out = dict(kwargs)
         out.setdefault("usage_sink", self.usage.record)
         out.setdefault("failure_sink", self.usage.record_failure)
+        if getattr(self, "budget", None) is not None:
+            out.setdefault("budget", self.budget)
         if self.cache_ttl is not None:
             out.setdefault("cache_ttl", self.cache_ttl)
         if sampling:
@@ -1621,6 +1737,8 @@ class LLM:
                                         self.model, "extract")
                 self.stash[key] = raw
                 return result
+            except BudgetExceeded:
+                raise
             except Exception as e:
                 partial_field = _diagnose_partial_response(parsed, schema)
                 validation_error = e if parsed is not None else None
@@ -1758,6 +1876,8 @@ class LLM:
                     images=images,
                     **call_kwargs,
                 )
+            except BudgetExceeded:
+                raise
             except Exception as e:
                 log.error("map: prompt %d failed (model=%s): %s",
                           i, self.model, e)
@@ -2083,6 +2203,8 @@ class LLM:
                     self.stash[key] = raw
                     breaker.record_success()
                     return i, result
+                except BudgetExceeded:
+                    raise
                 except Exception as e:
                     # Diagnose the specific "returned one field's value"
                     # failure so the retry can name it instead of complaining
@@ -2276,6 +2398,14 @@ class LLM:
         batch API, same stash keys, same receipts. See
         largeliterarymodels.batch.extract_batch for the contract (ledger
         semantics, probe-first, wait=False handles)."""
+        if getattr(self, "budget", None) is not None:
+            # The budget is enforced per call; a batch submits thousands of
+            # requests in one shot, past any per-call check. Refuse rather
+            # than imply a cap that cannot hold.
+            raise ValueError(
+                "max_usd is not enforced on the batch transport (it submits "
+                "every request at once). Use the concurrent path, or price "
+                "the batch beforehand with costs.price(..., batch=True).")
         from .batch import extract_batch
         return extract_batch(self, prompts, schema, **kwargs)
 

@@ -948,7 +948,56 @@ _NO_TEMPERATURE_MODELS = ("opus-4-7", "opus-4-8", "opus-5", "sonnet-5",
 # Listed by the id actually probed. Whether the rest of the gpt-5 tier
 # behaves the same is UNMEASURED — deciding that from the name is this
 # package's recurring bug class.
-_OPENAI_NO_TEMPERATURE_MODELS = ("gpt-5-nano",)
+_OPENAI_NO_TEMPERATURE_MODELS = ("gpt-5-nano",
+                                 # Probed 2026-12-15 (temperature=0 -> 400):
+                                 # gpt-5.5, gpt-5.6-sol/terra/luna and the
+                                 # rolling chat-latest. gpt-5.4, gpt-4.1 and
+                                 # gpt-4o/-mini ACCEPTED it the same day.
+                                 "gpt-5.5", "gpt-5.6", "chat-latest")
+
+# OpenAI families that REASON BY DEFAULT and accept reasoning_effort="none",
+# which brings reasoning to zero. Probed 2026-12-15 on a bat-and-ball prompt:
+# gpt-5.6-sol/terra/luna reasoned 40-78 tokens by default and gpt-5.5 7 on a
+# one-word reply; "none" gave 0 on all four ("minimal" is a 400 on 5.6).
+# gpt-5.4 reasons 0 by default, so nothing is sent and its keys stay
+# byte-stable; chat-latest accepts only "medium". Static, like every
+# thinking table here: the key must know the setting before the call.
+_OPENAI_REASONING_OFF = ("gpt-5.5", "gpt-5.6")
+_OPENAI_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high",
+                             "xhigh")
+
+
+def openai_reasoning_setting(model, thinking="auto"):
+    """The `reasoning_effort` to send on the OpenAI route, or None.
+
+    "auto": "none" on _OPENAI_REASONING_OFF families (reasoning is billed
+    as output and discarded on an extract path, and it moves answers), else
+    nothing. Off spellings (False / "disabled" / {"type": "disabled"}) map
+    to "none"; an effort string is sent as given; None / True / "enabled"
+    take the API default. A value a model rejects is a loud 400.
+    """
+    m = _strip_prefix(model).lower()
+    if thinking == "auto":
+        return ("none" if any(_family_match(m, t)
+                              for t in _OPENAI_REASONING_OFF) else None)
+    if thinking is None or thinking is True:
+        return None
+    if thinking is False:
+        return "none"
+    if isinstance(thinking, dict) and "type" in thinking:
+        return "none" if thinking["type"] == "disabled" else None
+    if isinstance(thinking, str):
+        t = thinking.lower()
+        if t == "disabled":
+            return "none"
+        if t == "enabled":
+            return None
+        if t in _OPENAI_REASONING_EFFORTS:
+            return t
+    raise ValueError(
+        f"thinking={thinking!r} is not a recognised value for an OpenAI "
+        f"model. Use 'auto', None, False/'disabled', or a reasoning_effort "
+        f"level {_OPENAI_REASONING_EFFORTS}.")
 
 
 def _openai_supports_temperature(model):
@@ -1420,6 +1469,9 @@ def thinking_fingerprint(model, thinking="auto"):
         # thinking_level: never "disabled" — 3.x has no off state to claim,
         # and a key must not assert one the model cannot deliver.
         return f"level:{value}"
+    if _routes_to_openai(m):
+        effort = openai_reasoning_setting(model, thinking)
+        return None if effort is None else f"effort:{effort}"
     resolved = None
     if _routes_to_anthropic(m):
         resolved = (thinking_default(model, _warn=False) if thinking == "auto"
@@ -2182,7 +2234,7 @@ def call_claude_cli(prompt, model="claude-cli/opus", system_prompt=None,
 def call_openai(prompt, model="gpt-5.4-mini", system_prompt=None,
                 temperature=0.7, max_tokens=4096, images=None,
                 timeout=None, usage_sink=None, raw_sink=None, sampling=None,
-                allow_unmeasured=False, **kwargs):
+                allow_unmeasured=False, thinking="auto", **kwargs):
     """Call OpenAI's API directly.
 
     The gpt-5 tier renamed max_tokens to max_completion_tokens and 400s on
@@ -2201,6 +2253,9 @@ def call_openai(prompt, model="gpt-5.4-mini", system_prompt=None,
     governing, sampling_dropped = effective_sampling(
         model, sampling, allow_unmeasured=allow_unmeasured)
     dropped_hint = sampling_dropped + swallowed_kwargs("openai", model, kwargs)
+    effort = openai_reasoning_setting(model, thinking)
+    if effort is not None:
+        governing = dict(governing, reasoning_effort=effort)
     model = _strip_prefix(model)
     messages = openai_messages(prompt, system_prompt, images)
 

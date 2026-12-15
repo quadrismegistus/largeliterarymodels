@@ -130,9 +130,14 @@ class TestBudget:
             t.map([f"item {i}" for i in range(50)], model=MODEL,
                   num_workers=1, max_usd=0.012)
         assert isinstance(ei.value, BudgetExceeded)
+        assert 0 < len(calls) < 50
+        # The worker runs ahead of the collecting loop, so `.results` can
+        # hold fewer than the calls made (timing-dependent: on CI 1 of 46).
+        # The guarantee is the stash: every completed call is cached, so a
+        # rerun with a larger cap repays none of them.
         done = [r for r in ei.value.results if r is not None]
-        assert 0 < len(done) < 50
-        assert len(done) == len(calls)
+        assert len(done) <= len(calls)
+        assert len(list(t.stash.keys())) == len(calls)
 
     def test_parallel_never_overshoots(self, monkeypatch):
         monkeypatch.setattr(M, "route_provider",

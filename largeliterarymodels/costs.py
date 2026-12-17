@@ -66,7 +66,7 @@ _DATED_VARIANT_RE = re.compile(r"^(?P<base>.+)-post-(?P<date>\d{4}-\d{2}-\d{2})$
 
 def _is_local(model):
     return model.lower().startswith(("local/", "ollama/", "vllm/", "lmstudio/",
-                                     "featherless/"))
+                                     "mlx/", "featherless/"))
 
 
 def resolve(model, on=None):

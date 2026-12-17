@@ -814,7 +814,7 @@ def _warn_if_below_cache_floor(model, system_prompt):
 #: hosted, but belongs here: it is the same wire, and its model ids
 #: (deepseek-ai/..., openai/gpt-oss-...) must never fall through to a
 #: frontier provider's name test.
-_LOCAL_PREFIXES = ("local/", "ollama/", "vllm/", "lmstudio/", "featherless/")
+_LOCAL_PREFIXES = ("local/", "ollama/", "vllm/", "lmstudio/", "mlx/", "featherless/")
 
 
 def _routes_to_local(model_lower):
@@ -885,7 +885,7 @@ def _strip_prefix(model):
     """Remove provider prefix like 'anthropic/' or 'openai/' from model name."""
     for prefix in ("anthropic/", "openai/", "google/", "deepseek/",
                    "claude-cli/", "typesafe/", "local/", "ollama/", "vllm/",
-                   "lmstudio/", "featherless/"):
+                   "lmstudio/", "mlx/", "featherless/"):
         if model.lower().startswith(prefix):
             return model[len(prefix):]
     return model
@@ -2559,6 +2559,7 @@ _LOCAL_BACKEND_DEFAULTS = {
     "ollama":   "http://localhost:11434/v1",
     "lmstudio": "http://localhost:1234/v1",
     "vllm":     "http://localhost:8000/v1",
+    "mlx":      "http://localhost:8080/v1",   # mlx_lm.server, as on the completions route
     "featherless": "https://api.featherless.ai/v1",
     # "local/" has no canonical backend; falls through to LOCAL_BASE_URL
     # or Ollama's port as the final default.
@@ -2628,7 +2629,24 @@ def _resolve_local_base_url(model: str) -> str:
 # ---------------------------------------------------------------------------
 
 #: prefix -> measurement licensing the default. Only a measurement adds a row.
-_LOCAL_THINKING_OFF_MEASURED = {}
+_LOCAL_THINKING_OFF_MEASURED = {
+    # scratch probe, temperature 0, three arms (none / false / true), 2026-12-17.
+    # Positive controls: SmolLM3-3B-8bit and MiniCPM5-1B-8bit each thought with
+    # none and true and stopped with false (SmolLM3 400 -> 64 output tokens,
+    # MiniCPM5 106 -> 2). Negative control: Qwen2.5-7B-Instruct (no variable in
+    # its template) gave byte-identical output in all three arms, no error.
+    "mlx": {"date": "2026-12-17", "server": "mlx_lm.server 0.31.3",
+            "via": ("SmolLM3-3B-8bit", "MiniCPM5-1B-8bit",
+                    "Qwen2.5-7B-Instruct-mlx-8bit")},
+    # Same probe, one model: google/gemma-4-e4b thought with none (199 output
+    # tokens) and stopped with false (4). Stated limits: true did NOT restore
+    # thinking on this model, so the thinking-on override is not shown to
+    # work here; and no template without the variable was loaded, so the
+    # negative control was not run on this server.
+    "lmstudio": {"date": "2026-12-17", "server": "LM Studio (version not recorded)",
+                 "via": ("google/gemma-4-e4b",),
+                 "limits": "true not shown to enable; no negative control"},
+}
 
 
 def _legacy_local_template(model):

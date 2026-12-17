@@ -36,7 +36,7 @@ def _call(monkeypatch, model, content="ok", reasoning=None, **kw):
 
 @pytest.fixture
 def measured(monkeypatch):
-    monkeypatch.setitem(P._LOCAL_THINKING_OFF_MEASURED, "lmstudio",
+    monkeypatch.setitem(P._LOCAL_THINKING_OFF_MEASURED, "vllm",
                         {"date": "test"})
 
 
@@ -50,20 +50,20 @@ class TestWire:
         assert sent is None
 
     def test_measured_server_sends_off_for_every_model(self, monkeypatch, measured):
-        sent, _ = _call(monkeypatch, "lmstudio/SmolLM3-3B")
+        sent, _ = _call(monkeypatch, "vllm/SmolLM3-3B")
         assert sent == {"enable_thinking": False}
 
     def test_override_on_and_none(self, monkeypatch, measured):
-        assert _call(monkeypatch, "lmstudio/x", thinking=True)[0] == {"enable_thinking": True}
-        assert _call(monkeypatch, "lmstudio/x", thinking=None)[0] is None
+        assert _call(monkeypatch, "vllm/x", thinking=True)[0] == {"enable_thinking": True}
+        assert _call(monkeypatch, "vllm/x", thinking=None)[0] is None
         assert _call(monkeypatch, "vllm/x", thinking=False)[0] == {"enable_thinking": False}
 
     def test_bad_value_raises(self, monkeypatch):
         with pytest.raises(ValueError, match="local route"):
-            _call(monkeypatch, "lmstudio/x", thinking="high")
+            _call(monkeypatch, "vllm/x", thinking="high")
 
     def test_thinking_not_reported_as_dropped(self, monkeypatch, measured):
-        _, u = _call(monkeypatch, "lmstudio/x", thinking=False)
+        _, u = _call(monkeypatch, "vllm/x", thinking=False)
         assert "thinking" not in (u.get("dropped_params") or ())
 
 
@@ -73,7 +73,7 @@ class TestKey:
         assert P.thinking_fingerprint("ollama/qwen3:14b", False) is None
 
     def test_changed_requests_rekey(self, measured):
-        assert P.thinking_fingerprint("lmstudio/SmolLM3") == "template:enable_thinking=false"
+        assert P.thinking_fingerprint("vllm/SmolLM3") == "template:enable_thinking=false"
         assert P.thinking_fingerprint("ollama/qwen3", True) == "template:enable_thinking=true"
         assert P.thinking_fingerprint("ollama/qwen3", None) == "template:none"
 
@@ -83,7 +83,7 @@ class TestKey:
     def test_key_dict_carries_it(self, measured):
         fp = llm._sampling_fingerprint("lmstudio/SmolLM3", 0.2, {})
         assert fp[1] == "template:enable_thinking=false"
-        fp_q = llm._sampling_fingerprint("lmstudio/qwen3", 0.2, {})
+        fp_q = llm._sampling_fingerprint("vllm/qwen3", 0.2, {})
         assert fp_q[1] is None
 
 
@@ -99,3 +99,18 @@ class TestReceipt:
         assert u["thinking_observed"] is True
         _, u = _call(monkeypatch, "lmstudio/SmolLM3", reasoning="hmm")
         assert u["thinking_observed"] is True
+
+
+class TestMlxChatPrefix:
+    def test_routes_and_strips(self):
+        assert P.route_provider("mlx/SmolLM3-3B") is P.call_local
+        assert P._strip_prefix("mlx/SmolLM3-3B") == "SmolLM3-3B"
+        assert P._resolve_local_base_url("mlx/x").endswith(":8080/v1")
+
+    def test_measured_by_default(self, monkeypatch):
+        sent, _ = _call(monkeypatch, "mlx/SmolLM3-3B")
+        assert sent == {"enable_thinking": False}
+
+    def test_local_costs_as_local(self):
+        from largeliterarymodels import costs
+        assert costs._is_local("mlx/x")

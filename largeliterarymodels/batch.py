@@ -38,7 +38,8 @@ import time
 from . import providers as P
 from .llm import (STASH_PATH, _Breaker, _build_extract_prompt, _make_key,
                   _parse_json_response, _sampling_fingerprint, _schema_name,
-                  _stash_read, _legacy_key_kwargs, _validate_parsed)
+                  _stash_read, _legacy_key_kwargs, _validate_parsed,
+                  BillingRefused)
 
 log = logging.getLogger(__name__)
 
@@ -811,6 +812,8 @@ class BatchHandle:
                     for u in fb_usage:
                         _record_item(per_item_usage, idx, u,
                                      "sync-fallback")
+            except BillingRefused:
+                raise
             except Exception as e:  # noqa: BLE001
                 results[cid] = None
                 if errors is not None and idx is not None:

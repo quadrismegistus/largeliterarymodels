@@ -238,6 +238,9 @@ def _call_provider(prompt, model, system_prompt=None, temperature=DEFAULT_TEMPER
     except Exception as e:
         if failure_sink is not None:
             failure_sink(e)
+        refused = _billing_refusal(model, e)
+        if refused is not None:
+            raise refused from e
         raise
     finally:
         if budget is not None:
@@ -554,6 +557,61 @@ class BatchAborted(RuntimeError):
         self.errors = errors
 
 
+class BillingRefused(BatchAborted):
+    """The provider refused the call because the account has no credit.
+
+    No retry can succeed, so the run stops at the FIRST such refusal instead
+    of retrying every item (a 2026-12-16 OCR run made 64 refused attempts
+    before giving up). A subclass of BatchAborted: map() hands back partial
+    results and completed items stay in the stash, so a rerun after adding
+    credit resumes rather than repays. The message names the provider, the
+    environment variable the key came from and a short sha256 prefix of the
+    key -- enough to tell two accounts' keys apart, never the key.
+
+    Raised only for refusals whose exact shape has been OBSERVED (see
+    `_BILLING_REFUSALS`); rate limits and overloads recover and are retried
+    as before.
+    """
+
+
+def _is_anthropic(model_lower):
+    from .providers import _routes_to_anthropic
+    return _routes_to_anthropic(model_lower)
+
+
+# (route test, HTTP status, exact phrase observed in the error body, env var,
+# date observed). Add a provider only from a response actually seen -- a
+# guess from wording would stop runs on errors that recover.
+_BILLING_REFUSALS = [
+    (_is_anthropic, 400,
+     "Your credit balance is too low to access the Anthropic API",
+     "ANTHROPIC_API_KEY", "2026-12-16"),
+]
+
+
+def _billing_refusal(model, exc):
+    """BillingRefused for a known no-credit refusal, else None."""
+    import hashlib
+    status = getattr(exc, "status_code", None)
+    text = str(exc)
+    for routes, code, phrase, env, _seen in _BILLING_REFUSALS:
+        try:
+            if not routes((model or "").lower()):
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        if status == code and phrase in text:
+            key = os.getenv(env) or ""
+            fp = hashlib.sha256(key.encode()).hexdigest()[:8] if key else "unset"
+            return BillingRefused(
+                f"{model}: the provider refused the call for lack of credit "
+                f"({phrase!r}). Key from ${env} (sha256 prefix {fp}). No "
+                f"retry can succeed, so the run stopped at the first "
+                f"refusal; completed items are in the stash and a rerun "
+                f"after adding credit resumes.")
+    return None
+
+
 class BudgetExceeded(BatchAborted):
     """A call was refused because it could push spend past `max_usd`.
 
@@ -562,6 +620,11 @@ class BudgetExceeded(BatchAborted):
     same way and completed items stay in the stash (a rerun with a larger
     cap resumes rather than repays).
     """
+
+
+# Raised through every retry loop rather than retried: re-asking cannot
+# change the outcome of either.
+_NO_RETRY = (BudgetExceeded, BillingRefused)
 
 
 class _Budget:
@@ -1766,7 +1829,7 @@ class LLM:
                                         self.model, "extract")
                 self.stash[key] = raw
                 return result
-            except BudgetExceeded:
+            except _NO_RETRY:
                 raise
             except Exception as e:
                 partial_field = _diagnose_partial_response(parsed, schema)
@@ -1888,8 +1951,12 @@ class LLM:
                     _record_item_usage(per_item_usage, i, usage)
             return sink
 
+        halt = threading.Event()   # as in extract_imap
+
         def _do_one(item):
             i, prompt, key, images = item
+            if halt.is_set():
+                return i, None
             item_kwargs = dict(kwargs)
             if per_item_usage is not None:
                 item_kwargs["usage_sink"] = _item_sink(i)
@@ -1905,7 +1972,8 @@ class LLM:
                     images=images,
                     **call_kwargs,
                 )
-            except BudgetExceeded:
+            except _NO_RETRY:
+                halt.set()
                 raise
             except Exception as e:
                 log.error("map: prompt %d failed (model=%s): %s",
@@ -2178,8 +2246,15 @@ class LLM:
 
         is_list = _unwrap_schema(schema)[0]
 
+        # Set when a call raises something no retry can change (no credit,
+        # the spend cap): queued items then return without calling, so a
+        # worker that already dequeued the next item does not bill it.
+        halt = threading.Event()
+
         def _do_one(item):
             i, prompt, key, images = item
+            if halt.is_set():
+                return i, None
             last_error = None
             raw = None
             attempts = 0
@@ -2232,7 +2307,8 @@ class LLM:
                     self.stash[key] = raw
                     breaker.record_success()
                     return i, result
-                except BudgetExceeded:
+                except _NO_RETRY:
+                    halt.set()
                     raise
                 except Exception as e:
                     # Diagnose the specific "returned one field's value"
@@ -2337,10 +2413,25 @@ class LLM:
             try:
                 futures = {executor.submit(_do_one, item): item
                            for item in to_compute}
+                handed = set()
                 for future in tqdm(as_completed(futures),
                                    total=len(to_compute),
                                    desc=f"Extracting {s_name} ({self.model})"):
-                    i, result = future.result()
+                    try:
+                        i, result = future.result()
+                    except _NO_RETRY:
+                        # Hand back every item that finished alongside the
+                        # refusal before raising: as_completed can surface
+                        # the refusal first, and a finished item missing
+                        # from the partial results reads as lost work.
+                        for f in futures:
+                            if (f is not future and f.done()
+                                    and not f.cancelled() and f not in handed
+                                    and f.exception() is None):
+                                handed.add(f)
+                                yield from _fan_out(*f.result())
+                        raise
+                    handed.add(future)
                     yield from _fan_out(i, result)
                     if breaker.tripped:
                         raise BatchAborted(breaker.error(self.model),

@@ -258,6 +258,43 @@ class TestUsageLogOnTheLLMPath:
         assert rec["batch"]["input_tokens"] == 20
         assert len(rec["items"]) == 2
 
+    def test_llm_generate_writes_a_receipt(self, tmp_path, monkeypatch):
+        """A single free-text generate() wrote no receipt at all, so a
+        caller pricing persona lines had to diff price_report by hand."""
+        import largeliterarymodels.llm as M
+        monkeypatch.setattr(M, "STASH_PATH", str(tmp_path / "stash"))
+        llm = LLM("claude-sonnet-4-6", stash=FakeStash(), usage_log="line")
+
+        def fake(**kw):
+            kw["usage_sink"]({"input_tokens": 10, "output_tokens": 4,
+                              "response_model": "claude-sonnet-4-6"})
+            return "text"
+        with patch("largeliterarymodels.llm._call_provider",
+                   side_effect=fake) as call:
+            assert llm.generate("a", sample=0) == "text"
+            assert llm.generate("a", sample=0) == "text"   # cache hit
+            assert call.call_count == 1
+        recs = [json.loads(l) for l in
+                (tmp_path / "usage_logs" / "line.jsonl").read_text().splitlines()]
+        assert len(recs) == 2
+        assert recs[0]["batch"]["input_tokens"] == 10
+        assert recs[0]["batch"]["output_tokens"] == 4
+        assert recs[1]["batch"]["calls"] == 0          # zero record on a hit
+        # the in-process tracker still counts the call exactly once
+        assert llm.usage.report()["calls"] == 1
+
+    def test_llm_generate_failure_is_receipted_and_raised(self, tmp_path,
+                                                          monkeypatch):
+        import largeliterarymodels.llm as M
+        monkeypatch.setattr(M, "STASH_PATH", str(tmp_path / "stash"))
+        llm = LLM("claude-sonnet-4-6", stash=FakeStash(), usage_log="line")
+        with patch("largeliterarymodels.llm._call_provider",
+                   side_effect=RuntimeError("boom")):
+            with pytest.raises(RuntimeError):
+                llm.generate("a")
+        rec = json.loads((tmp_path / "usage_logs" / "line.jsonl").read_text())
+        assert rec["batch"]["calls"] == 0
+
     def test_task_delegates_to_the_same_writer(self, monkeypatch):
         """One writer. Two record formats is how a pricing script learns to
         parse only one of them."""

@@ -69,6 +69,12 @@ class OCRSegmentation(Task):
 MODELS = [("claude-haiku-4-5", 0.7, 2.0, {}), ("claude-haiku-5-5", 0.7, 0.5, {}),
           ("claude-sonnet-5-5", 0.7, 4.5, {}), ("claude-opus-5-5", 0.7, 13.0, {"effort": "low"})]
 MAX_TOKENS = {"claude-opus-5-5": 16000}
+# Effort sweep (Ryan, in session, 16 Dec 2026: "Yes to the experiment"). The main run's sonnet arm sent thinking
+# off ({"type":"between_tools"}) and no effort (API default "high" on sonnet). These arms turn adaptive thinking ON
+# at medium and high, so they differ from it in thinking, not only effort. Label is the row's `model`.
+SWEEP = [("claude-sonnet-5-5", 0.7, 6.0, {"thinking": {"type": "adaptive"}, "effort": "medium"}, "claude-sonnet-5-5@adaptive-medium"),
+         ("claude-sonnet-5-5", 0.7, 6.0, {"thinking": {"type": "adaptive"}, "effort": "high"}, "claude-sonnet-5-5@adaptive-high")]
+SWEEP_MAX_TOKENS = 20000
 ROUNDS = (0, 1)
 
 
@@ -89,6 +95,11 @@ def main():
     ap.add_argument("pairs")
     ap.add_argument("out")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--billing", default=None, help="which account/org the key bills, recorded in the sidecar")
+    ap.add_argument("--sweep", action="store_true", help="run the SWEEP arms instead of MODELS")
+    ap.add_argument("--rounds", type=int, default=len(ROUNDS))
+    ap.add_argument("--arms", help="comma list of SWEEP labels to run (default all)")
+    ap.add_argument("--cap", type=float, help="override each arm's max_usd (fresh spend this invocation; cached items are free)")
     ap.add_argument("--models", help="comma list, subset of " + ",".join(m[0] for m in MODELS))
     a = ap.parse_args()
     rows = [json.loads(l) for l in open(a.pairs)]
@@ -96,29 +107,40 @@ def main():
         if r["copy"] not in ("keyed", "ocr"):
             raise SystemExit(f"bad copy {r['copy']!r} in {r['pair_id']}")
     prompts = [r["text"] for r in rows]
-    models = [m for m in MODELS if not a.models or m[0] in a.models.split(",")]
+    models = [m + (m[0],) for m in MODELS if not a.models or m[0] in a.models.split(",")]
+    if a.sweep:
+        models = [m for m in SWEEP if not a.arms or m[4] in a.arms.split(",")]
+    if a.cap is not None:
+        models = [(m[0], m[1], a.cap, m[3], m[4]) for m in models]
+    rounds = tuple(range(a.rounds))
     t0 = OCRSegmentation(model=models[0][0])
     chars = sum(map(len, prompts))
     print(f"{len(rows)} copies, {chars} chars; instrument sha256 {t0.instrument_sha256()[:12]}")
     if a.dry_run:
         print(t0.instrument_text())
-        n = len(rows) * len(ROUNDS)
-        for m, _, cap, _kw in models:
+        n = len(rows) * len(rounds)
+        for m, _, cap, _kw, _lab in models:
             est = costs.price(m, fresh=n * (len(t0.instrument_text()) // 3.5 + chars / len(rows) / 3.5),
                               output=n * chars / len(rows) / 3.2)
             print(f"{m}: {n} calls, est ${est['usd']:.2f}, cap ${cap}")
         return
-    admin, failed, total = {"instrument_sha256": t0.instrument_sha256(), "models": {}}, 0, 0
+    side = re.sub(r"\.jsonl$", "", a.out) + ".administration.json"
+    admin = json.load(open(side)) if os.path.exists(side) else {"instrument_sha256": t0.instrument_sha256(), "models": {}}
+    admin["billing"], failed, total = a.billing, 0, 0
+    done = {(json.loads(l)["model"], json.loads(l)["round"]) for l in open(a.out)} if os.path.exists(a.out) else set()
     with open(a.out, "a") as f:
-        for m, temp, cap, kw in models:
+        for m, temp, cap, kw, lab in models:
             t = OCRSegmentation(model=m, temperature=temp, usage_log=True, raw_log=True)
-            t.max_tokens = MAX_TOKENS.get(m, t.max_tokens)
-            admin["models"][m] = {"record": t.administration_record(), "map_kwargs": kw, "max_tokens": t.max_tokens, "rounds": {}}
-            for rnd in ROUNDS:
+            t.max_tokens = SWEEP_MAX_TOKENS if a.sweep else MAX_TOKENS.get(m, t.max_tokens)
+            admin["models"][lab] = {"record": t.administration_record(), "map_kwargs": kw, "max_tokens": t.max_tokens, "rounds": {}}
+            for rnd in rounds:
+                if (lab, rnd) in done:
+                    print(lab, rnd, "already written; skipped")
+                    continue
                 errors, items = {}, {}
                 res = t.map(prompts, sample=rnd, max_usd=cap, errors=errors, per_item_usage=items, num_workers=4, **kw)
-                admin["models"][m]["rounds"][rnd] = {"usage": t.usage.report(), "errors": {str(k): str(v) for k, v in errors.items()}}
-                print(m, rnd, t.usage.summary_line(), flush=True)
+                admin["models"][lab]["rounds"][rnd] = {"usage": t.usage.report(), "errors": {str(k): str(v) for k, v in errors.items()}}
+                print(lab, rnd, t.usage.summary_line(), flush=True)
                 for i, (r, v) in enumerate(zip(rows, res)):
                     total += 1
                     if v is None:
@@ -127,11 +149,11 @@ def main():
                     marked = v.marked if hasattr(v, "marked") else v["marked"]
                     alt, ed = alteration(r["text"], marked)
                     u = items.get(i, {})
-                    f.write(json.dumps({"pair_id": r["pair_id"], "copy": r["copy"], "wer": r.get("wer"), "model": m,
+                    f.write(json.dumps({"pair_id": r["pair_id"], "copy": r["copy"], "wer": r.get("wer"), "model": lab,
                                         "round": rnd, "marked": marked, "altered": alt, "edit_chars": ed,
                                         "n_s": marked.count("<s>"), "n_c": marked.count("<c>"),
                                         "response_model": u.get("response_model")}) + "\n")
-    json.dump(admin, open(re.sub(r"\.jsonl$", "", a.out) + ".administration.json", "w"), indent=1, default=str)
+    json.dump(admin, open(side, "w"), indent=1, default=str)
     print(f"{total - failed}/{total} coded")
     if failed == total:
         raise SystemExit(1)

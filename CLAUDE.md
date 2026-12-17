@@ -608,8 +608,9 @@ a past run cannot be priced from the stash. `Task(usage_log=True)` appends
 one JSONL record per `map()`/`imap()` batch (batch totals + per-item rows
 incl. `response_model`, with failed items marked so spend on a
 non-annotation never reads as an annotation's price; a single `run()` —
-Task or Survey — writes a one-item record in the same format, which until
-2026-12 it silently did not) to `data/usage_logs/<task>.jsonl`;
+Task or Survey — and a single free-text `LLM.generate()` each write a
+one-item record in the same format, which until 2026-12 they silently did
+not) to `data/usage_logs/<task>.jsonl`;
 `costs.price_report(rec["model"], rec["batch"])` prices it later. Additive:
 no stash value or key is touched, and a receipt-write failure logs an
 error rather than failing the run it receipts. Caveat for fan-out jobs:

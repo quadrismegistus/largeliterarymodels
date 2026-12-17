@@ -1580,24 +1580,53 @@ class LLM:
                                        legacy["temperature"], max_tokens,
                                        images=images, metadata=metadata)
 
-        if not force:
-            hit, value = _stash_read(self.stash, key, legacy_key, self.model)
-            if hit:
-                return value
+        # usage_log: a single generate() writes a one-item record in the
+        # format map() writes, as Task.run() does -- a cache hit writes a
+        # zero record, a failure is marked `failed` and re-raised. Until
+        # 2026-12 it wrote nothing, so free-text callers (agent-crossing's
+        # persona lines) had to diff price_report by hand.
+        items, log_errors = {}, {}
+        if self.usage_log:
+            downstream = kwargs.get("usage_sink")
 
-        call_kwargs = self._provider_kwargs(kwargs, sampling)
-        call_kwargs.setdefault("raw_sink", self._raw_sink(key, "sync"))
-        result = _call_provider(
-            prompt=prompt,
-            model=self.model,
-            system_prompt=system_prompt,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            images=images,
-            **call_kwargs,
-        )
-        self.stash[key] = result
-        return result
+            def _sink(usage):
+                (downstream or self.usage.record)(usage)
+                _record_item_usage(items, 0, usage)
+            kwargs = dict(kwargs, usage_sink=_sink)
+        try:
+            if not force:
+                hit, value = _stash_read(self.stash, key, legacy_key,
+                                         self.model)
+                if hit:
+                    return value
+
+            call_kwargs = self._provider_kwargs(kwargs, sampling)
+            call_kwargs.setdefault("raw_sink", self._raw_sink(key, "sync"))
+            try:
+                result = _call_provider(
+                    prompt=prompt,
+                    model=self.model,
+                    system_prompt=system_prompt,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    images=images,
+                    **call_kwargs,
+                )
+            except Exception as e:
+                log_errors[0] = {"index": 0,
+                                 "error": f"{type(e).__name__}: {e}"}
+                raise
+            self.stash[key] = result
+            return result
+        finally:
+            if self.usage_log:
+                try:
+                    append_usage_log(self.usage_log, self.model, items,
+                                     [metadata] if metadata else None,
+                                     log_errors)
+                except Exception as e:  # noqa: BLE001 -- never fail the call
+                    log.error("usage_log: failed to append receipt (%s: %s)",
+                              type(e).__name__, e)
 
     def extract(self, prompt, schema, system_prompt=None, examples=None,
                 validation_context=None,

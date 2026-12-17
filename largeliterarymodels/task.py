@@ -304,7 +304,8 @@ class Task(_Administered):
                 # A caller's retries= override must not collide with the
                 # task default (it used to TypeError).
                 retries=kwargs.pop("retries", self.retries),
-                errors=log_errors, per_item_usage=pass_items, **kwargs,
+                errors=log_errors, per_item_usage=pass_items,
+                validation_context_list=validation_context_list, **kwargs,
             )
         else:
             results = llm.extract_map(

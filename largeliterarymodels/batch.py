@@ -708,7 +708,8 @@ class BatchHandle:
             time.sleep(poll_interval)
 
     def collect(self, llm, schema, retries=1, errors=None,
-                per_item_usage=None, fallback_cap=None, **sync_kwargs):
+                per_item_usage=None, fallback_cap=None,
+                validation_contexts=None, **sync_kwargs):
         a = self.adapter()
         if not a.is_done(self.batch_id):
             raise RuntimeError(
@@ -726,7 +727,8 @@ class BatchHandle:
         try:
             return self._collect_inner(
                 a, llm, schema, retries, errors, per_item_usage, breaker,
-                got, results, want_raw, **sync_kwargs)
+                got, results, want_raw,
+                validation_contexts=validation_contexts or {}, **sync_kwargs)
         finally:
             # Firing boundary in a FINALLY, unlike its first draft: the
             # breaker abort deliberately leaves the ledger row open for
@@ -737,7 +739,7 @@ class BatchHandle:
 
     def _collect_inner(self, a, llm, schema, retries, errors,
                        per_item_usage, breaker, got, results, want_raw,
-                       **sync_kwargs):
+                       validation_contexts=None, **sync_kwargs):
         n_ok, n_fallback = 0, 0
         first_error = None
         for cid, ok, text, usage, err, raw in a.results(
@@ -756,7 +758,8 @@ class BatchHandle:
             if ok and text is not None:
                 try:
                     results[cid] = _validate_parsed(
-                        _parse_json_response(text), schema)
+                        _parse_json_response(text), schema,
+                        validation_contexts.get(idx))
                     llm.stash[key] = text
                     parsed_ok = True
                     n_ok += 1
@@ -801,7 +804,9 @@ class BatchHandle:
                     max_tokens=key["max_tokens"],
                     metadata=key.get("metadata"),
                     retries=retries, usage_sink=fb_sink,
-                    raw_transport="sync-fallback", **sync_kwargs)
+                    raw_transport="sync-fallback",
+                    validation_context=validation_contexts.get(idx),
+                    **sync_kwargs)
                 if per_item_usage is not None and idx is not None:
                     for u in fb_usage:
                         _record_item(per_item_usage, idx, u,
@@ -885,9 +890,17 @@ def extract_batch(llm, prompts, schema, system_prompt=None, examples=None,
                   images=None, force=False, retries=1, probe=True, wait=True,
                   poll_interval=60, timeout=None, errors=None,
                   per_item_usage=None, cache_ttl=None, ledger=None,
-                  **kwargs):
+                  validation_context_list=None, **kwargs):
     """Batch-transport analogue of LLM.extract_map. Same keys, same
     receipts, half the price on the items the batch serves.
+
+    `validation_context_list` (parallel to prompts) reaches each item's
+    `model_validator` as `info.context` at every point an answer is accepted:
+    warm reads, the probe, batch results and their sync fallbacks. Until
+    2026-12 map(batch=True) dropped it, so a context-dependent rule saw
+    None on the batch transport while the concurrent path enforced it --
+    a validator that fails closed rejected every batch item, one that fails
+    open stashed unchecked answers (seam found reviewing dh-harness's judge).
 
     See the module docstring for the guarantees. wait=False returns a
     BatchHandle (always — a fully-warm input returns a CompletedHandle),
@@ -932,6 +945,9 @@ def extract_batch(llm, prompts, schema, system_prompt=None, examples=None,
         # outlives it by hours forfeits every read.
         cache_ttl = "1h"
 
+    def ctx(i):
+        return validation_context_list[i] if validation_context_list else None
+
     results = [None] * len(prompts)
     to_compute = []
     seen = {}
@@ -950,7 +966,7 @@ def extract_batch(llm, prompts, schema, system_prompt=None, examples=None,
         if hit:
             try:
                 results[i] = _validate_parsed(
-                    _parse_json_response(cached), schema)
+                    _parse_json_response(cached), schema, ctx(i))
                 continue
             except Exception:  # noqa: BLE001 — recompute below
                 pass
@@ -1034,7 +1050,7 @@ def extract_batch(llm, prompts, schema, system_prompt=None, examples=None,
             examples=examples, temperature=temperature,
             max_tokens=max_tokens, retries=retries, force=force,
             cache_ttl=cache_ttl, metadata=metadata, usage_sink=probe_sink,
-            raw_transport="sync-probe", **kwargs)
+            raw_transport="sync-probe", validation_context=ctx(i), **kwargs)
         fresh = fresh[1:]
 
     handles = []
@@ -1131,13 +1147,34 @@ def extract_batch(llm, prompts, schema, system_prompt=None, examples=None,
 
     for handle in handles:
         handle.wait(poll_interval=poll_interval, timeout=timeout)
-        by_cid = handle.collect(llm, schema, retries=retries, errors=errors,
-                                per_item_usage=per_item_usage)
+        by_cid = handle.collect(
+            llm, schema, retries=retries, errors=errors,
+            per_item_usage=per_item_usage,
+            validation_contexts=({int(ix): ctx(int(ix)) for ix in
+                                  handle.cid_to_index.values()}
+                                 if validation_context_list else None))
         for cid, value in by_cid.items():
             idx = handle.cid_to_index.get(cid)
             if idx is not None:
                 results[int(idx)] = value
     for i, twins in dup_of.items():
         for j in twins:
-            results[j] = results[i]
+            # A twin shares the prompt and metadata, not necessarily the
+            # context: accept its copy only under its OWN rule.
+            if results[i] is None or ctx(j) == ctx(i):
+                results[j] = results[i]
+                continue
+            try:
+                raw = results[i]
+                data = raw.model_dump() if hasattr(raw, "model_dump") else (
+                    [r.model_dump() if hasattr(r, "model_dump") else r
+                     for r in raw] if isinstance(raw, list) else raw)
+                results[j] = _validate_parsed(data, schema, ctx(j))
+            except Exception as e:  # noqa: BLE001
+                results[j] = None
+                if errors is not None:
+                    errors[j] = {"index": j,
+                                 "error": f"{type(e).__name__}: {e}",
+                                 "exception": e, "attempts": 0,
+                                 "transport": "batch-twin"}
     return results

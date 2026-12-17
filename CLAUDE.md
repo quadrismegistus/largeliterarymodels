@@ -115,6 +115,8 @@ depend on the ITEM rather than on the response — which column a word was
 shown in, what the source document contained — need it; nothing else can
 express them.
 
+**It reaches the batch transport too** (`map(batch=True)`): warm reads, the probe, batch results, sync fallbacks, and duplicate items, each under its own item's context. Until 2026-12-17 the batch path dropped it, so a context rule that fails closed rejected every batch item and one that fails open stashed unchecked answers (found reviewing dh-harness's judge). A `wait=False` handle collected in a fresh process gets contexts only if passed to `collect(..., validation_contexts={index: ctx})`.
+
 **It never enters a cache key.** It governs whether an answer is ACCEPTED,
 not what was administered, and the item it derives from is already in the key
 as the prompt. **Warm hits re-validate under it**, so a cached answer the

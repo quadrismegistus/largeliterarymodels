@@ -790,3 +790,87 @@ class TestLockDesign:
                 "second locker must block while the first holds"
         finally:
             B2._Ledger.unlock(lk)
+
+
+class TestValidationContextOnTheBatchPath:
+    """map(batch=True) dropped validation_context_list, so an item-dependent
+    validator saw None on the batch transport while the concurrent path
+    enforced it (found reviewing dh-harness's judge, 2026-12-17). One test
+    per join where an answer is accepted: batch result, sync fallback,
+    probe, warm read."""
+
+    @staticmethod
+    def _task():
+        from hashstash import HashStash
+        from pydantic import model_validator
+        from largeliterarymodels.task import Task
+
+        class S(BaseModel):
+            x: int
+
+            @model_validator(mode="after")
+            def _allowed(self, info):
+                ok = (info.context or {}).get("ok", ())
+                if self.x not in ok:
+                    raise ValueError(f"x={self.x} is not allowed here")
+                return self
+
+        class T(Task):
+            schema = S
+            system_prompt = "sys"
+            retries = 0
+            model = "claude-sonnet-4-6"
+        T.name = "batch_ctx_v1"
+        task = T()
+        task._stash = HashStash(engine="memory").clear()
+        return task
+
+    def test_batch_result_and_fallback_see_each_items_context(
+            self, ledger, monkeypatch):
+        task = self._task()
+        fake = FakeAdapter()                      # batch answers x=1
+        monkeypatch.setattr(B, "_adapter_for", lambda m, t=None: fake)
+        ctxs = [{"ok": {1}}, {"ok": {7}}]
+        with patch("largeliterarymodels.llm._call_provider",
+                   side_effect=_sync_provider):   # fallback answers x=7
+            results = task.map(["a", "b"], batch=True, probe=False,
+                               ledger=ledger, validation_context_list=ctxs)
+        # a: batch answer accepted under {1}; b: rejected under {7}, then
+        # the sync fallback's 7 accepted under b's own context.
+        assert [r.x for r in results] == [1, 7]
+
+    def test_probe_sees_its_items_context(self, ledger, monkeypatch):
+        task = self._task()
+        fake = FakeAdapter()
+        monkeypatch.setattr(B, "_adapter_for", lambda m, t=None: fake)
+        ctxs = [{"ok": {7}}, {"ok": {1}}]         # probe (item a) answers 7
+        with patch("largeliterarymodels.llm._call_provider",
+                   side_effect=_sync_provider):
+            results = task.map(["a", "b"], batch=True, probe=True,
+                               ledger=ledger, validation_context_list=ctxs)
+        assert [r.x for r in results] == [7, 1]
+
+    def test_warm_read_revalidates_under_context(self, ledger, monkeypatch):
+        task = self._task()
+        fake = FakeAdapter()
+        monkeypatch.setattr(B, "_adapter_for", lambda m, t=None: fake)
+        task.map(["a"], batch=True, probe=False, ledger=ledger,
+                 validation_context_list=[{"ok": {1}}])
+        n = len(fake.submitted)
+        # Same item, rule now forbids the cached 1: not served from cache.
+        with patch("largeliterarymodels.llm._call_provider",
+                   side_effect=_sync_provider):
+            out = task.map(["a"], batch=True, probe=False, ledger=ledger,
+                           validation_context_list=[{"ok": {7}}])
+        assert len(fake.submitted) == n + 1 and out[0].x == 7
+
+    def test_twins_are_accepted_only_under_their_own_context(
+            self, ledger, monkeypatch):
+        task = self._task()
+        fake = FakeAdapter()
+        monkeypatch.setattr(B, "_adapter_for", lambda m, t=None: fake)
+        errors = {}
+        out = task.map(["a", "a"], batch=True, probe=False, ledger=ledger,
+                       errors=errors,
+                       validation_context_list=[{"ok": {1}}, {"ok": {9}}])
+        assert out[0].x == 1 and out[1] is None and 1 in errors

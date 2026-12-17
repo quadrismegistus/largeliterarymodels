@@ -1479,6 +1479,8 @@ def thinking_fingerprint(model, thinking="auto"):
     if _routes_to_openai(m):
         effort = openai_reasoning_setting(model, thinking)
         return None if effort is None else f"effort:{effort}"
+    if _routes_to_local(m):
+        return local_thinking_fingerprint(model, thinking)
     resolved = None
     if _routes_to_anthropic(m):
         resolved = (thinking_default(model, _warn=False) if thinking == "auto"
@@ -2602,6 +2604,67 @@ def _resolve_local_base_url(model: str) -> str:
     return "http://localhost:11434/v1"
 
 
+# ---------------------------------------------------------------------------
+# Thinking on the local chat route
+#
+# Hybrid open models (Qwen3+, SmolLM3, MiniCPM5, ...) think by default and are
+# switched off through their chat template's `enable_thinking` variable, which
+# OpenAI-compatible servers accept as `chat_template_kwargs`. Until 2026-12-17
+# litmod sent it only when the model NAME contained "qwen", so SmolLM3 and
+# MiniCPM5 thought through litmod with nothing recorded (agora keeper's
+# poll.py, #findings 1986) — the decide-from-the-name bug class.
+#
+# Now it is sent by default on every server measured to forward it AND to
+# leave a template without the variable unharmed. Measured means: no error on
+# a non-thinking template; and on a thinking model, enable_thinking=true
+# produces a thinking block while false removes it (a server that drops the
+# field silently passes an error test and still thinks). Unmeasured servers
+# keep the old behaviour. thinking=None sends nothing; True/False sends it
+# explicitly on any local server, so thinking can be studied on purpose.
+#
+# Cache keys: a request byte-identical to the pre-2026-12-17 one (the Qwen
+# default) keeps its old key; every request that really changed re-keys with
+# thinking="template:enable_thinking=<bool>". Nothing old is deleted.
+# ---------------------------------------------------------------------------
+
+#: prefix -> measurement licensing the default. Only a measurement adds a row.
+_LOCAL_THINKING_OFF_MEASURED = {}
+
+
+def _legacy_local_template(model):
+    return {"enable_thinking": False} if "qwen" in model.lower() else None
+
+
+def local_thinking_setting(model, thinking="auto"):
+    """The chat_template_kwargs a local chat call sends, or None for none."""
+    if thinking is None:
+        return None
+    if thinking == "auto":
+        legacy = _legacy_local_template(model)
+        if legacy is not None:
+            return legacy
+        if _local_prefix(model) in _LOCAL_THINKING_OFF_MEASURED:
+            return {"enable_thinking": False}
+        return None
+    if thinking is False or thinking == "disabled":
+        return {"enable_thinking": False}
+    if thinking is True or thinking == "enabled":
+        return {"enable_thinking": True}
+    raise ValueError(
+        f"thinking={thinking!r} is not a recognised value on the local route. "
+        f"Use 'auto', None, True/False or 'enabled'/'disabled'.")
+
+
+def local_thinking_fingerprint(model, thinking="auto"):
+    """Cache-key value: None iff the request equals the pre-2026-12-17 one."""
+    sent = local_thinking_setting(model, thinking)
+    if sent == _legacy_local_template(model):
+        return None
+    if sent is None:
+        return "template:none"
+    return f"template:enable_thinking={str(sent['enable_thinking']).lower()}"
+
+
 def _local_prefix(model):
     head = model.split("/", 1)[0].lower()
     return head if "/" in model else None
@@ -2650,22 +2713,38 @@ def call_local(prompt, model="llama3.3", system_prompt=None,
     governing, sampling_dropped = effective_sampling(
         model, sampling, allow_unmeasured=allow_unmeasured)
     dropped_hint = sampling_dropped + swallowed_kwargs("local", model, kwargs)
+    prefixed, thinking = model, kwargs.get("thinking", "auto")
     model = _strip_prefix(model)
     messages = openai_messages(prompt, system_prompt, images)
 
-    # Disable thinking mode for qwen3.5+ which defaults to reasoning — otherwise
-    # max_tokens gets burned in `reasoning_content` leaving empty `content`. The
-    # OpenAI-compat layer forwards this to Qwen's chat template.
     # cache_prompt is llama.cpp's; a hosted server has no use for it.
     extra_body = {} if key_env else {"cache_prompt": True}
-    if "qwen" in model.lower():
-        extra_body["chat_template_kwargs"] = {"enable_thinking": False}
+    template_kwargs = local_thinking_setting(prefixed, thinking)
+    if template_kwargs is not None:
+        extra_body["chat_template_kwargs"] = template_kwargs
+
+    def _record_template(u, response):
+        # The receipt says what was sent, including the legacy Qwen case whose
+        # cache key omits it, and whether the reply shows thinking anyway: a
+        # server that drops chat_template_kwargs silently returns 200.
+        u["chat_template_kwargs"] = template_kwargs
+        try:
+            msg = response.choices[0].message
+            text = msg.content or ""
+            u["thinking_observed"] = bool(
+                getattr(msg, "reasoning_content", None)
+                or getattr(msg, "reasoning", None)
+                or "<think>" in text or "</think>" in text)
+        except Exception:
+            pass
+        return u
 
     try:
         response = _chat_completion(
             client, "local", model, messages, temperature, max_tokens,
             usage_sink=usage_sink, raw_sink=raw_sink, extra_body=extra_body,
-            dropped_hint=dropped_hint, **governing,
+            dropped_hint=dropped_hint, usage_filter=_record_template,
+            **governing,
         )
     except Exception as e:
         msg = str(e).lower()

@@ -636,8 +636,7 @@ appends from multiple *processes* to one file are not locked.
 - `claude*`, `anthropic/` → Anthropic SDK (with prompt caching)
 - `gpt*`, `o1*`, `o3*`, `openai/` → OpenAI SDK
 - `gemini*`, `google/` → Google GenAI SDK
-- `claude-cli/` → **DISABLED.** Anthropic does not permit using the Claude Code
-  CLI as a programmatic backend; raises unless `LITMOD_ALLOW_CLAUDE_CLI=1`.
+- `claude-cli/` → **DISABLED.** litmod is a package others install, and Claude Code's legal page (code.claude.com/docs/en/legal-and-compliance, read 2026-12-17) forbids third-party software routing requests "through Free, Pro, Max, or Ultra plan credentials on behalf of their users"; raises unless `LITMOD_ALLOW_CLAUDE_CLI=1`. (An earlier wording here said the CLI may not be used as a programmatic backend at all. The page does not say that: a person scripting their own `claude -p` is documented use, within limits that "assume ordinary, individual usage".)
   MajorGenreTask still carries `claude-cli/sonnet` as its default model string
   (left in place because `model` is part of the cache key), so it needs an
   explicit `model=` override.

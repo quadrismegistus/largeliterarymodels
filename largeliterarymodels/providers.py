@@ -2146,9 +2146,17 @@ def call_claude_cli(prompt, model="claude-cli/opus", system_prompt=None,
                     temperature=0.7, max_tokens=4096, images=None, **kwargs):
     """DEPRECATED: call Claude by shelling out to the `claude` CLI.
 
-    Disabled by default. Anthropic does not permit using the Claude Code CLI
-    as a programmatic backend, so this raises unless the caller sets
-    LITMOD_ALLOW_CLAUDE_CLI=1 to acknowledge that. Use `claude-*` (Anthropic
+    Disabled by default, because litmod is a package other people install.
+    Claude Code's legal page (code.claude.com/docs/en/legal-and-compliance,
+    read 2026-12-17) says: "Anthropic does not permit third-party developers
+    to offer Claude.ai login into their own applications, or to route
+    requests through Free, Pro, Max, or Ultra plan credentials on behalf of
+    their users", and that developers building products "should use API key
+    authentication". It does not forbid a person scripting their own
+    `claude -p`, and limits "assume ordinary, individual usage". An earlier
+    version of this comment said the CLI may not be used as a programmatic
+    backend at all; the page does not say that. Raises unless the caller sets
+    LITMOD_ALLOW_CLAUDE_CLI=1. Use `claude-*` (Anthropic
     API) model strings instead.
 
     The escape hatch exists only so an in-flight run can be finished, not as
@@ -2169,8 +2177,10 @@ def call_claude_cli(prompt, model="claude-cli/opus", system_prompt=None,
 
     if not os.getenv("LITMOD_ALLOW_CLAUDE_CLI"):
         raise RuntimeError(
-            "The claude-cli provider is disabled: Anthropic does not permit "
-            "using the Claude Code CLI as a programmatic backend. Pass an "
+            "The claude-cli provider is disabled: litmod is a package others "
+            "install, and Anthropic does not permit third-party software to "
+            "route requests through plan credentials on behalf of its users "
+            "(code.claude.com/docs/en/legal-and-compliance). Pass an "
             "Anthropic API model instead (e.g. model='claude-sonnet-4-6'). "
             "To finish an in-flight run anyway, set LITMOD_ALLOW_CLAUDE_CLI=1."
         )

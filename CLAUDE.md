@@ -256,6 +256,15 @@ clean bill. Providers also log the server-resolved model id once per run;
 record *that* (or `per_item_usage[i]['response_model']`) as the model of
 record.
 
+## Copying is not a safe assumption — models "repair" text they are told to copy
+
+Measured 2026-12-16 (`scripts/ocr_segmentation.py`, agora #methods 1060/1131; 40 public-domain EarlyPrint ↔ Internet Archive pairs, plus 60 ECCO pairs locally). The instrument asked for the passage back verbatim with `<s>`/`<c>` markers inserted, and said "change nothing else". Textual alterations, whitespace not counted, on clean KEYED copies: haiku-5-5 42/80, gemma-3-12b-it (local) 82/120, haiku-4-5 2/80, sonnet-5-5 4/80, opus-5-5 at `effort="low"` **0/80**. On OCR copies, every model except Opus corrected most of them (haiku-5-5 79/80, silently fixing long-s and moving phrases). Sonnet-5-5 with adaptive thinking at high effort stopped altering keyed text but not OCR (21/40).
+
+Consequences for any Task whose output quotes or reproduces its input (evidence spans, segmentation, marked-up copies):
+- **Check the copy in code**, with a `model_validator` and `validation_context_list` carrying the source. Normalise quotes, dashes and whitespace before comparing (dh-harness's judge, 2026-12-17: a correct quotation failed on a curly apostrophe).
+- **Count alteration as a finding, not only as an error.** A model's apparent robustness to noisy input can be partly silent rewriting, and a boundary drawn on a corrected text describes text that is not on the page.
+- **Don't carry the rates across tasks.** They are facts about one instrument and one item set. The direction (cheaper models rewrite more) is what to expect elsewhere.
+
 ## Seam defects — the other recurring bug class
 
 Provider drift is code correct about one model generation and wrong about the
